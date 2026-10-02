@@ -3016,7 +3016,7 @@ body.detail-view-active .view.active {
 }
 
 .card-fav-btn.favorited .fav-heart-icon {
-    fill: url(#fav-gradient);
+    fill: var(--accent-color);
 }
 
 [data-theme="light"] .fav-heart-icon {
