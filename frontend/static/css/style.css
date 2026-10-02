@@ -2875,12 +2875,12 @@ body.detail-view-active .view.active {
 
 /* Favorite heart: gradient pink = will favorite, dark = will unfavorite */
 .ribbon-icon-btn .fav-heart-icon {
-    fill: url(#fav-gradient);
+    fill: var(--accent-color);
     stroke: none;
 }
 
 .ribbon-icon-btn.fav-active .fav-heart-icon {
-    fill: rgba(0,0,0,0.5);
+    fill: var(--text-secondary);
 }
 
 .ribbon-clear {
