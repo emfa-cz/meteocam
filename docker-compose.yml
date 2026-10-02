@@ -15,11 +15,11 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ${PWD}/data:/app/data
-      - ${PWD}/captures:/captures
-      - ${PWD}/timelapses:/timelapses
-      - ${PWD}/backend:/app/backend
-      - ${PWD}/frontend:/app/frontend
+      - ${PWD}/data:/app/data:z
+      - ${PWD}/captures:/captures:z
+      - ${PWD}/timelapses:/timelapses:z
+      - ${PWD}/frontend:/app/frontend:z
+      - ${PWD}/backend:/app/backend:z
       # - ${PWD}/imports:/imports  # Optional: enable server path imports
     # Security: Resource limits
     deploy:

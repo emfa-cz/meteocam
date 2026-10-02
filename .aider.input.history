@@ -1,0 +1,195 @@
+
+# 2026-10-01 10:57:26.486088
++n
+
+# 2026-10-01 10:57:41.634359
++add .
+
+# 2026-10-01 11:19:06.800682
++exit
+
+# 2026-10-01 11:19:12.783779
++:
+
+# 2026-10-01 09:27:05.445562
++N
+
+# 2026-10-01 09:27:13.754342
++test
+
+# 2026-10-01 09:27:29.719553
++add .
+
+# 2026-10-01 09:29:59.020819
++/add .
+
+# 2026-10-01 09:33:55.298816
++/git branch
+
+# 2026-10-01 09:34:18.275242
++!ls
+
+# 2026-10-01 09:34:28.855333
++N
+
+# 2026-10-01 09:34:38.530396
++!cat tests
+
+# 2026-10-01 09:34:44.287456
++N
+
+# 2026-10-01 09:34:51.091548
++!ls tests
+
+# 2026-10-01 09:37:16.709760
++n
+
+# 2026-10-01 09:40:22.311307
++exit
+
+# 2026-10-01 09:43:45.059586
++!git branch
+
+# 2026-10-01 09:49:15.453598
++!git branc
+
+# 2026-10-01 09:49:18.441105
++N
+
+# 2026-10-01 09:49:23.316715
++!git branch
+
+# 2026-10-01 09:49:41.291981
++N
+
+# 2026-10-02 06:13:37.697806
++/add .
+
+# 2026-10-02 06:13:48.984190
++/git branch
+
+# 2026-10-02 06:13:52.987411
++/git add .
+
+# 2026-10-02 06:13:55.456740
++/add .
+
+# 2026-10-02 06:14:30.287866
++/clear
+
+# 2026-10-02 06:14:35.432870
++/cls
+
+# 2026-10-02 06:14:41.638275
++/add *
+
+# 2026-10-02 06:15:48.622225
++slightly change the design of the app so it looks more clean (the current design loots a lot like ai slop) but keep all of the features
+
+# 2026-10-02 06:16:03.720333
++N
+
+# 2026-10-02 06:17:08.997650
++.ls -R
+
+# 2026-10-02 06:22:30.773095
++/add frontend/index.html
+
+# 2026-10-02 06:23:21.217664
++/add frontend/static/css/style.css
+
+# 2026-10-02 06:24:00.914183
++/drop
+
+# 2026-10-02 06:24:03.112375
++/clear
+
+# 2026-10-02 06:24:07.004163
++/add frontend/index.html
+
+# 2026-10-02 06:24:10.133234
++/add frontend/static/css/style.css
+
+# 2026-10-02 06:24:52.442565
++slightly change the design of the app so it looks more clean (the current design loots a lot like ai slop) but keep all of the features
+
+# 2026-10-02 06:27:17.076437
++Y
+
+# 2026-10-02 06:30:33.174248
++/add docker-compose.yml
+
+# 2026-10-02 06:30:39.295993
++/add Dockerfile
+
+# 2026-10-02 06:31:06.177038
++Uprav docker-compose.yml tak, aby:
++1. Sestavoval aplikaci z lokálního kódu pomocí `build: .` místo stahování oficiálního image z ghcr.io.
++2. Přidal do sekce volumes bind mount pro lokální složky frontend a backend podle cest v Dockerfile, abych po úpravách HTML/CSS/JS nemusel dělat rebuild a změny se projevily hned po refreshnutí localhost:8080 v prohlížeči.
+
+# 2026-10-02 06:31:50.672790
++/run docker-compose down && docker-compose up --build
+
+# 2026-10-02 06:31:50.673056
++/run docker-compose down && docker-compose up --build
+
+# 2026-10-02 06:32:20.346125
++docker compose down
+
+# 2026-10-02 06:32:34.899956
++!docker compose down
+
+# 2026-10-02 06:32:39.376220
++N
+
+# 2026-10-02 06:32:45.704333
++!sudo dnf install docker
+
+# 2026-10-02 06:35:00.308894
++N
+
+# 2026-10-02 06:35:18.132107
++!docker compose down
+
+# 2026-10-02 06:35:20.656438
++N
+
+# 2026-10-02 06:38:58.610349
++!docker compose down
+
+# 2026-10-02 06:39:00.716223
++N
+
+# 2026-10-02 06:46:34.015063
++emfa@tvbox1201:~/meteocam$ docker ps
++CONTAINER ID   IMAGE                 COMMAND                  CREATED              STATUS                         PORTS     NAMES
++dd8f02261d93   meteocam-chronosnap   "/entrypoint.sh pyth…"   About a minute ago   Restarting (3) 3 seconds ago             chronosnap
++75f68a1d3c5b   paulgauthier/aider    "/venv/bin/aider --m…"   25 minutes ago       Up 25 minutes                            keen_leavitt
++6296e5e90354   paulgauthier/aider    "/venv/bin/aider --m…"   21 hours ago         Up 21 hours                              elegant_blackburn
++emfa@tvbox1201:~/meteocam$ 
++
+
+# 2026-10-02 06:47:07.690263
++S
+
+# 2026-10-02 06:47:24.223301
++emfa@tvbox1201:~/meteocam$ docker logs dd8f02261d93
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++ERROR:    Error loading ASGI app. Could not import module "backend.app".
++emfa@tvbox1201:~/meteocam$ 
++
+
+# 2026-10-02 06:48:00.952597
++Y
+
+# 2026-10-02 06:52:19.317225
++/exit
