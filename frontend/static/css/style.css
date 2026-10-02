@@ -413,7 +413,7 @@ body {
 .navbar {
     background: var(--bg-color);
     border-bottom: 1px solid var(--border-color);
-    padding: 1rem 2rem;
+    padding: 0.75rem 1.5rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -421,6 +421,18 @@ body {
     top: 0;
     z-index: 100;
     transition: background var(--transition-base), border-color var(--transition-base);
+    height: 60px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+.nav-brand h1 {
+    font-size: 1.1rem;
+    letter-spacing: 0.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    background: none;
+    -webkit-text-fill-color: initial;
+    background-clip: initial;
 }
 
 .nav-brand h1 {
@@ -867,10 +879,22 @@ body {
 /* Main Content */
 .main-content {
     flex: 1;
-    padding: 2rem;
-    max-width: 1200px;
+    padding: 1.5rem;
+    max-width: 1400px;
     width: 100%;
     margin: 0 auto;
+}
+
+.view-header {
+    margin-bottom: 1.5rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.view-header h2 {
+    font-size: 1.5rem;
+    font-weight: 600;
+    margin: 0;
 }
 
 @media (max-width: 768px) {
@@ -1130,7 +1154,7 @@ body.detail-view-active .view.active {
 
 /* Buttons */
 .btn {
-    padding: 0.5rem 1rem;
+    padding: 0.625rem 1.25rem;
     border: none;
     border-radius: var(--radius-sm);
     font-size: 0.875rem;
@@ -1141,8 +1165,26 @@ body.detail-view-active .view.active {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 38px;
+    height: 42px;
     min-width: 100px;
+    gap: 0.5rem;
+}
+
+.btn-primary {
+    background: var(--primary-color);
+    color: var(--primary-text-on);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+}
+
+.btn-primary:hover {
+    background: var(--primary-hover);
+    box-shadow: 0 2px 4px rgba(0,0,0,0.15);
+}
+
+.btn-sm {
+    padding: 0.5rem 0.875rem;
+    font-size: 0.8125rem;
+    height: 36px;
 }
 
 .btn:disabled,
@@ -1268,16 +1310,30 @@ body.detail-view-active .view.active {
 .job-card {
     background: var(--card-bg);
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    padding: 1rem;
+    border-radius: var(--radius-md);
+    padding: 1.25rem;
     transition: all var(--transition-fast);
     cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
 }
 
 .job-card:hover {
     border-color: var(--primary-color);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    transform: translateY(-2px);
+}
+
+.job-card-header {
+    margin-bottom: 0.75rem;
+    flex: 1;
+}
+
+.job-card-title {
+    font-size: 1rem;
+    line-height: 1.4;
+    margin-bottom: 0.5rem;
 }
 
 .job-card-title {
@@ -1709,9 +1765,31 @@ body.detail-view-active .view.active {
 .gallery-filters {
     display: flex;
     gap: 0.75rem;
-    margin-bottom: 1rem;
+    margin-bottom: 1.5rem;
     flex-wrap: wrap;
     align-items: center;
+    background: var(--surface-color);
+    padding: 0.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+}
+
+.gallery-search {
+    flex: 1;
+    min-width: 200px;
+    max-width: 400px;
+    padding: 0.625rem 0.875rem;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    transition: all var(--transition-fast);
+}
+
+.gallery-search:focus {
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
 }
 
 .gallery-search {
@@ -2007,7 +2085,7 @@ body.detail-view-active .view.active {
 
 .form-control {
     width: 100%;
-    padding: 0.5rem 0.75rem;
+    padding: 0.625rem 0.875rem;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
     background: var(--bg-subtle);
@@ -2015,8 +2093,27 @@ body.detail-view-active .view.active {
     font-size: 0.875rem;
     transition: all var(--transition-fast);
     color-scheme: dark;
-    height: 38px;
+    height: 42px;
     box-sizing: border-box;
+    font-family: inherit;
+}
+
+.form-control:focus {
+    outline: none;
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+.form-group {
+    margin-bottom: 1.25rem;
+}
+
+.form-group label {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-primary);
 }
 
 .form-control:focus {
