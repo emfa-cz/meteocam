@@ -1,33 +1,29 @@
 :root,
 [data-theme="dark"] {
-    /* Cosmic nebula -- deep purples & blues, stellar cyan + rose accents */
+    /* Clean, professional color scheme */
+    --primary-color: #3b82f6;
+    --primary-hover: #2563eb;
+    --primary-glow: rgba(59, 130, 246, 0.1);
+    --primary-text-on: #ffffff;
 
-    /* Primary */
-    --primary-color: #56b8d6;
-    --primary-hover: #449bb5;
-    --primary-glow: rgba(86, 184, 214, 0.12);
-    --primary-text-on: #0c0918;
-
-    /* Accent (rose/pink) */
-    --accent-color: #e8457e;
-    --accent-hover: #d03368;
-    --accent-glow: rgba(232, 69, 126, 0.15);
+    /* Accent */
+    --accent-color: #8b5cf6;
+    --accent-hover: #7c3aed;
+    --accent-glow: rgba(139, 92, 246, 0.1);
 
     /* Semantic colors */
-    --secondary-color: #7c85a6;
-    --secondary-hover: #6b7394;
-    --danger-color: #f43f5e;
-    --danger-hover: #dc2c4b;
-    --success-color: #34d399;
-    --success-hover: #22b882;
-    --warning-color: #f5a623;
-    --warning-hover: #db9118;
+    --secondary-color: #64748b;
+    --secondary-hover: #475569;
+    --danger-color: #ef4444;
+    --danger-hover: #dc2626;
+    --success-color: #10b981;
+    --success-hover: #059669;
+    --warning-color: #f59e0b;
+    --warning-hover: #d97706;
 
-    /* Gradient */
-    --purple-mid: #a78bfa;
-    --gradient-primary: linear-gradient(135deg, var(--primary-color), var(--purple-mid), var(--accent-color));
-    --gradient-glow: linear-gradient(135deg, rgba(86,184,214,0.15), rgba(167,139,250,0.15), rgba(232,69,126,0.15));
-    --gradient-accent: linear-gradient(135deg, var(--purple-mid), var(--accent-color));
+    /* Simplified gradients */
+    --gradient-primary: linear-gradient(135deg, var(--primary-color), var(--accent-color));
+    --gradient-accent: linear-gradient(135deg, var(--accent-color), var(--primary-color));
 
     /* Surfaces */
     --bg-color: #080510;
@@ -421,20 +417,56 @@ body {
 
 /* Navigation */
 .navbar {
-    background: var(--surface-color);
+    background: var(--bg-color);
     border-bottom: 1px solid var(--border-color);
-    padding: 0.75rem 2rem;
+    padding: 1rem 2rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 1rem;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     position: sticky;
     top: 0;
     z-index: 100;
     transition: background var(--transition-base), border-color var(--transition-base);
+}
+
+.nav-brand h1 {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.nav-links {
+    display: flex;
+    gap: 1.5rem;
+}
+
+.nav-link {
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-weight: 500;
+    font-size: 0.9rem;
+    transition: color var(--transition-fast);
+    padding: 0.5rem 0;
+    position: relative;
+}
+
+.nav-link:hover {
+    color: var(--text-primary);
+}
+
+.nav-link.active {
+    color: var(--primary-color);
+}
+
+.nav-link.active::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 2px;
+    background: var(--primary-color);
+    border-radius: 2px;
 }
 
 /* iOS PWA: extend navbar behind status bar with safe area padding.
@@ -1233,21 +1265,30 @@ body.detail-view-active .view.active {
 }
 
 .job-card {
-    background: var(--card-bg);
+    background: var(--surface-color);
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-lg);
-    padding: 1.5rem;
-    transition: all var(--transition-base);
+    border-radius: var(--radius-md);
+    padding: 1.25rem;
+    transition: all var(--transition-fast);
     cursor: pointer;
-    box-shadow: var(--shadow-sm);
-    display: flex;
-    flex-direction: column;
 }
 
 .job-card:hover {
     border-color: var(--primary-color);
-    transform: translateY(-3px);
-    box-shadow: 0 8px 24px rgba(77, 208, 225, 0.07), 0 0 0 1px rgba(124, 58, 237, 0.05);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+}
+
+.job-card-title {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 0.5rem;
+}
+
+.job-info {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    line-height: 1.5;
 }
 
 .job-card-header {
@@ -2042,14 +2083,34 @@ body.detail-view-active .view.active {
 .modal-content {
     background: var(--surface-color);
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-md);
     width: 100%;
     max-width: 700px;
     max-height: 90vh;
     overflow-y: auto;
-    box-shadow: var(--shadow-lg);
-    transform: translateY(12px) scale(0.98);
-    transition: transform var(--transition-base);
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+}
+
+.modal-header {
+    padding: 1.25rem 1.5rem;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.modal-header h3 {
+    font-size: 1.25rem;
+    font-weight: 600;
+    margin: 0;
+}
+
+.close {
+    color: var(--text-secondary);
+    font-size: 1.5rem;
+    font-weight: 300;
+    transition: color var(--transition-fast);
+}
+
+.close:hover {
+    color: var(--text-primary);
 }
 
 .modal.active .modal-content {
@@ -3131,22 +3192,32 @@ body.detail-view-active .view.active {
 }
 
 .homepage-section {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
+    margin-bottom: 2rem;
 }
 
 .homepage-section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    margin-bottom: 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border-color);
 }
 
 .homepage-section-header h3 {
-    font-size: 1.1rem;
+    font-size: 1rem;
     font-weight: 600;
     color: var(--text-primary);
     margin: 0;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.homepage-view-all {
+    font-size: 0.8rem;
+    color: var(--primary-color);
+    text-decoration: none;
+    font-weight: 500;
 }
 
 .homepage-spotlight {
