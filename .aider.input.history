@@ -193,3 +193,53 @@
 
 # 2026-10-02 06:52:19.317225
 +/exit
+
+# 2026-10-02 07:00:23.598629
++/clear
+
+# 2026-10-02 07:00:28.887427
++/drop
+
+# 2026-10-02 07:04:10.323725
++/add frontend/index.html
++/add frontend/static/css/style.css
+
+# 2026-10-02 07:04:18.152521
++N
+
+# 2026-10-02 07:04:34.541440
++/add frontend/index.html
+
+# 2026-10-02 07:04:48.625467
++/add frontend/static/css/style.css
+
+# 2026-10-02 07:04:58.332007
++Proveď kompletní redesign frontendu a rebranding z "ChronoSnap" na "Meteocam".
++
++1. REBRANDING (frontend/index.html):
++- Všude nahraď text "chronosnap" / "ChronoSnap" za "Meteocam" (v navigaci, tagu <title>, patičce i meta tazích).
++- Zachovej stávající <img> logo a všechny stávající HTML ID, data-atributy a JS hooks, aby se nerozbila funkčnost.
++
++2. BAREVNÁ PALETA & STYL (frontend/static/css/style.css):
++- Odstraň všechny fialové/růžové gradienty a "AI glow" efekty (typické fialové stíny a přechody).
++- Nastav moderní technický Dark Mode pro meteorologický dashboard:
++  * Hlavní pozadí: hluboká břidlicově modrá / slate dark (#090d16 až #0f172a).
++  * Karty, modaly a panely: #131c2e s jemným ohraničením (border: 1px solid #1e293b nebo #24324a).
++  * Vstupní pole (search, filtry): decentní tmavé pozadí (#0d1524), ostré čitelné ohraničení, při focusu modrý akcent.
++- Akcentní barvy:
++  * Primární barva tlačítek (+ Create Job, aktivní záložky): sytá technická modrá (#2563eb / hover #1d4ed8), bez fialových přechodů.
++  * Texty: vysoce kontrastní bílá (#f8fafc) pro nadpisy, neutrální světle šedá (#94a3b8) pro popisky.
++
++3. GEOMETRIE A LAYOUT:
++- Změň zaoblení prvků z neforemných velkých pilulek na čistý moderní radius (border-radius: 6px až 8px pro tlačítka i inputy).
++- Zpřehledni navigaci a filtry (sjednotit výšku tlačítek a search inputu na 38–40px).
++- Všechny interaktivní stavy (hover, active) musí mít jemný přechod (transition: all 0.15s ease).
+
+# 2026-10-02 07:16:51.432980
++change the frontend design/layout even more, but make sure to avoid the obvious "ai slop" deigns. Keep all functionality and the color scheme (dark mode with blue hint)
+
+# 2026-10-02 07:21:48.710782
++fix: there is currently an underline below the navbar buttons (jobs, timelapses, etc) when one is selected, remove the underlines
+
+# 2026-10-02 07:27:22.807569
++/exit
