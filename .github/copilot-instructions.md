@@ -1,4 +1,4 @@
-# ChronoSnap — Copilot Instructions
+# Meteocam — Copilot Instructions
 
 > Repo-wide context for AI-assisted development. Trust this file. Only search the
 > codebase further when something here is missing, ambiguous, or looks stale —
@@ -12,7 +12,7 @@
 
 ## Project Overview
 
-**ChronoSnap** is a self-hosted, Docker-based timelapse capture management
+**Meteocam** is a self-hosted, Docker-based timelapse capture management
 application. It captures images from RTSP streams, USB webcams, and Raspberry Pi
 camera modules on configurable schedules, then builds timelapse videos from those
 captures.
@@ -85,7 +85,7 @@ tests/e2e/                    # Reusable Docker-based end-to-end test suite (see
 See `.github/instructions/backend.instructions.md` and
 `.github/instructions/frontend.instructions.md` for conventions specific to those trees.
 
-**Database:** SQLite (WAL mode) at `/app/data/chronosnap.db` inside the container. No
+**Database:** SQLite (WAL mode) at `/app/data/meteocam.db` inside the container. No
 ORM — raw SQL via the stdlib `sqlite3` module. Schema changes go through
 `database.py`'s `ensure_column()` migration helper, not destructive alters.
 

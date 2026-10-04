@@ -465,7 +465,7 @@ def generate_gif(video_path: str, loop: bool = True, fps: int = 10) -> str:
     else:
         width = 720
 
-    tmp_dir = tempfile.mkdtemp(prefix="chronosnap_gif_")
+    tmp_dir = tempfile.mkdtemp(prefix="meteocam_gif_")
     palette_path = os.path.join(tmp_dir, "palette.png")
     gif_path = os.path.join(tmp_dir, "output.gif")
 

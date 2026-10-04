@@ -24,14 +24,14 @@ principle — this suite is meant to grow, not stay frozen at its initial scope.
 ## Architecture
 
 - `docker-compose.test.yml` — an isolated Compose project with two services:
-  - `chronosnap` — builds the real `Dockerfile`, published on
+  - `meteocam` — builds the real `Dockerfile`, published on
     `127.0.0.1:28080:8080` (the fixed test port — see root instructions).
     Uses **named Docker volumes**, never host bind mounts, so test runs leave
     zero residue on disk.
   - `test-runner` — reuses the *same built image* (no second Dockerfile, no
     new dependencies) with its entrypoint/command overridden to run
     `python3 /tests/runner.py` instead of the app. It mounts `tests/e2e/`
-    read-only as `/tests`, and mounts the `chronosnap` service's captures/
+    read-only as `/tests`, and mounts the `meteocam` service's captures/
     timelapses volumes read-only for on-disk output inspection and the
     image's own `ffprobe`/`ffmpeg` for validation — no `docker exec`, no
     Docker socket access from the runner. The `/app/data` volume (containing
@@ -57,14 +57,14 @@ principle — this suite is meant to grow, not stay frozen at its initial scope.
 
 - **Only `https://picsum.photos` placeholder images** — never a real
   camera/RTSP/device source. Use a **seeded, stable URL**
-  (`https://picsum.photos/seed/chronosnap-e2e/200.jpg`), not a random one —
+  (`https://picsum.photos/seed/meteocam-e2e/200.jpg`), not a random one —
   the manual-capture endpoint always re-reads the job's stored URL, so a
   "cache-busting" random query param would not actually vary between calls
   the way it might seem to.
 - This suite makes real outbound network calls to picsum.photos — it requires
   internet access to run, and a picsum outage/rate-limit is a suite failure
-  unrelated to ChronoSnap itself. Don't treat a picsum-side failure as a
-  ChronoSnap regression without checking picsum's status first.
+  unrelated to Meteocam itself. Don't treat a picsum-side failure as a
+  Meteocam regression without checking picsum's status first.
 - Full teardown after every run, pass or fail: no leftover containers,
   networks, or volumes. Named test images may persist in the local Docker
   cache between runs (that's fine — rebuilding is slow and there's no privacy

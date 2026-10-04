@@ -1,5 +1,5 @@
 """
-Shared helpers for the ChronoSnap E2E test suite. Standard library only — no
+Shared helpers for the Meteocam E2E test suite. Standard library only — no
 new dependencies (see .github/instructions/testing.instructions.md).
 """
 import json
@@ -86,7 +86,7 @@ def get_api_key(db_path, timeout=30):
     — but the volume mount must NOT be read-only: WAL mode needs to open the
     `-shm` index file in read-write mode even for a read-only connection
     (confirmed by testing; a `:ro` mount fails with "unable to open database
-    file"). See docker-compose.test.yml's `chronosnap` data volume mount.
+    file"). See docker-compose.test.yml's `meteocam` data volume mount.
     """
     deadline = time.time() + timeout
     last_err = None

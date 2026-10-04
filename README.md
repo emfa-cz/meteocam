@@ -1,12 +1,9 @@
-<p align="center">
-  <img src="frontend/static/img/chronosnap.png" alt="ChronoSnap" width="120">
-</p>
-<h1 align="center">ChronoSnap</h1>
+<h1 align="center">Meteocam</h1>
 <p align="center"><em>Timelapse Manager</em></p>
 
 A self-hosted timelapse management application that automates the capture, organization, and video creation of timelapse projects. Configure a capture source, set a schedule, and let it run, whether that is a few hours or an entire year.
 
-ChronoSnap runs as a single Docker container with a built-in web interface. No external services, no cloud dependencies, no accounts. Everything stays on your hardware.
+Meteocam runs as a single Docker container with a built-in web interface. No external services, no cloud dependencies, no accounts. Everything stays on your hardware.
 
 ### What can you do with it?
 
@@ -89,7 +86,7 @@ ChronoSnap runs as a single Docker container with a built-in web interface. No e
 
 ## Installation
 
-ChronoSnap runs as a Docker container. The only requirement is a host with Docker and Docker Compose installed.
+Meteocam runs as a Docker container. The only requirement is a host with Docker and Docker Compose installed.
 
 ### Quick Start
 
@@ -117,9 +114,9 @@ That is all you need to get started. The application will initialize its databas
 
 ```yaml
 services:
-  chronosnap:
+  meteocam:
     image: ghcr.io/kernelkaribou/chronosnap:latest
-    container_name: chronosnap
+    container_name: meteocam
     environment:
       - PUID=1000
       - PGID=1000
@@ -196,7 +193,7 @@ The included compose file sets resource limits of 2 CPU cores and 2 GB of RAM vi
 
 ### Network Streams (RTSP / HTTP)
 
-Network sources are the most common setup. Point ChronoSnap at any camera or image endpoint accessible over your network.
+Network sources are the most common setup. Point Meteocam at any camera or image endpoint accessible over your network.
 
 **RTSP / RTSPS**: Used by most security cameras and NVR systems. Provide the full stream URL from your camera's configuration.
 
@@ -241,7 +238,7 @@ sudo usermod -aG video $USER
 # Log out and back in for the change to take effect
 ```
 
-ChronoSnap's entrypoint automatically adds the container user to the `video` group, but the **host user** must also have permission to access the device for Docker to pass it through.
+Meteocam's entrypoint automatically adds the container user to the `video` group, but the **host user** must also have permission to access the device for Docker to pass it through.
 
 **Step 4: Pass the device into Docker**
 
@@ -249,7 +246,7 @@ Add the device to your `docker-compose.yml`:
 
 ```yaml
 services:
-  chronosnap:
+  meteocam:
     # ... existing config ...
     devices:
       - /dev/video0:/dev/video0
@@ -257,11 +254,11 @@ services:
     # - /dev/vchiq:/dev/vchiq
 ```
 
-For Raspberry Pi CSI cameras, ChronoSnap uses `rpicam-apps` (the current Raspberry Pi camera stack, which replaced the older `libcamera-apps`). Additional device nodes and shared library mounts may be needed depending on your Pi model and OS version. On a typical Pi 4 or Pi 5 running Raspberry Pi OS:
+For Raspberry Pi CSI cameras, Meteocam uses `rpicam-apps` (the current Raspberry Pi camera stack, which replaced the older `libcamera-apps`). Additional device nodes and shared library mounts may be needed depending on your Pi model and OS version. On a typical Pi 4 or Pi 5 running Raspberry Pi OS:
 
 ```yaml
 services:
-  chronosnap:
+  meteocam:
     devices:
       - /dev/video0:/dev/video0
       - /dev/vchiq:/dev/vchiq         # VideoCore interface
@@ -298,7 +295,7 @@ In the web interface, select "Local Device" as the source type. Available device
 
 ### Importing
 
-ChronoSnap can import existing images and videos that were not captured by the application. This is useful for bringing in photos from a camera, migrating data from another system, or restoring a previous export.
+Meteocam can import existing images and videos that were not captured by the application. This is useful for bringing in photos from a camera, migrating data from another system, or restoring a previous export.
 
 There are two ways to get files into the import pipeline:
 
@@ -313,13 +310,13 @@ volumes:
 
 The `/imports` volume is optional. If you only plan to import via browser upload, you do not need to mount it.
 
-Once files are staged (either by upload or server path scan), ChronoSnap analyzes them automatically. Images are classified with timestamps extracted from EXIF data, and videos are probed for resolution, duration, and codec information. You can review the results, name the job, and execute the import.
+Once files are staged (either by upload or server path scan), Meteocam analyzes them automatically. Images are classified with timestamps extracted from EXIF data, and videos are probed for resolution, duration, and codec information. You can review the results, name the job, and execute the import.
 
 All images in a single import are treated as one job. If you have images from multiple sources or projects, import them separately so each gets its own job with the correct name and metadata. Videos are imported individually as standalone timelapses and can be linked to an existing job during the import process or afterward from the video detail view.
 
 Imported images are organized into the standard folder hierarchy and tracked in the database like any other captures.
 
-If the staged files came from a ChronoSnap export archive, the job metadata (name, interval, time window, tags) is detected and pre-filled automatically. The stream URL is intentionally excluded from exports for privacy.
+If the staged files came from a Meteocam export archive, the job metadata (name, interval, time window, tags) is detected and pre-filled automatically. The stream URL is intentionally excluded from exports for privacy.
 
 A fresh install includes a set of default tags (Daily, Weekly, Seasonal, Construction, Project, Nature, Weather, Security, Event, Archival) ready to use for organizing your jobs and videos.
 
@@ -333,7 +330,7 @@ Any job can be exported as a ZIP archive from its detail view. The archive conta
 
 Exports are streamed directly to the browser with no temporary files created on the server. Stream URLs that contain credentials are redacted in the metadata before export.
 
-Exported archives can be re-imported into the same or a different ChronoSnap instance. This makes exports a convenient way to back up individual jobs, move data between hosts, or share a timelapse dataset without exposing your network details.
+Exported archives can be re-imported into the same or a different Meteocam instance. This makes exports a convenient way to back up individual jobs, move data between hosts, or share a timelapse dataset without exposing your network details.
 
 ---
 
@@ -418,7 +415,7 @@ find missing frames.
 
 ## Template Variables
 
-ChronoSnap uses template variables in two places: **capture naming patterns** (file names for saved images) and **text overlays** (burned-in text on timelapse frames). Variables are wrapped in curly braces and replaced with real values at capture or build time.
+Meteocam uses template variables in two places: **capture naming patterns** (file names for saved images) and **text overlays** (burned-in text on timelapse frames). Variables are wrapped in curly braces and replaced with real values at capture or build time.
 
 Most variables work in both naming patterns and text overlays. A few are specific to one context. See the **Context** column:
 
@@ -466,7 +463,7 @@ Enable text overlay when building a timelapse video. Each variable is resolved p
 
 ### Architecture
 
-ChronoSnap is a single-container application with three layers:
+Meteocam is a single-container application with three layers:
 
 - **Backend:** Python with FastAPI, handling scheduling, capture, video processing, and the REST API
 - **Frontend:** Vanilla JavaScript served as static files through the same container. No build toolchain or framework dependencies
@@ -484,7 +481,7 @@ The SQLite database holds job configuration, capture metadata, video records, ta
 
 ### Security and Privacy
 
-ChronoSnap is designed for self-hosted use. No data leaves your network unless you explicitly configure webhooks.
+Meteocam is designed for self-hosted use. No data leaves your network unless you explicitly configure webhooks.
 
 **Authentication:**
 - All API endpoints require an API key (auto-generated, visible in Settings)
@@ -596,7 +593,7 @@ Deleting a job removes all its captures, videos, thumbnails, and database record
 
 ### Network and Camera Reliability
 
-Cameras and network streams can be intermittent. ChronoSnap tracks consecutive failures per job and sends webhook notifications when the warning threshold is reached. When a job recovers, a recovery notification is sent. The capture scheduler continues retrying on the configured interval.
+Cameras and network streams can be intermittent. Meteocam tracks consecutive failures per job and sends webhook notifications when the warning threshold is reached. When a job recovers, a recovery notification is sent. The capture scheduler continues retrying on the configured interval.
 
 ---
 
@@ -604,7 +601,7 @@ Cameras and network streams can be intermittent. ChronoSnap tracks consecutive f
 
 ### Home Assistant
 
-[ha-chronosnap](https://github.com/kernelkaribou/ha-chronosnap) is a custom Home Assistant integration that turns entity state changes into automated timelapses. Install it via HACS or manually, connect it to your ChronoSnap instance, and create profiles that start and stop capture jobs based on any entity in Home Assistant.
+[ha-chronosnap](https://github.com/kernelkaribou/ha-chronosnap) is a custom Home Assistant integration that turns entity state changes into automated timelapses. Install it via HACS or manually, connect it to your Meteocam instance, and create profiles that start and stop capture jobs based on any entity in Home Assistant.
 
 **Use cases:**
 

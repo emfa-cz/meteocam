@@ -10,7 +10,7 @@ DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
 # Database
-DATABASE_PATH = str(DATA_DIR / "chronosnap.db")
+DATABASE_PATH = str(DATA_DIR / "meteocam.db")
 
 # Default paths (hardcoded, customizable per job/video)
 DEFAULT_CAPTURES_PATH = "/captures"

@@ -9,7 +9,7 @@ job status transition actually happen end-to-end).
 import time
 from datetime import datetime, timedelta, timezone
 
-PICSUM_URL = "https://picsum.photos/seed/chronosnap-e2e/200.jpg"
+PICSUM_URL = "https://picsum.photos/seed/meteocam-e2e/200.jpg"
 POLL_TIMEOUT_SECONDS = 60
 
 

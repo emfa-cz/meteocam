@@ -36,7 +36,7 @@ RUN chmod +x /entrypoint.sh
 RUN mkdir -p /app/data /captures /timelapses /imports /app/import-staging
 
 # Add build metadata
-LABEL org.opencontainers.image.title="ChronoSnap" \
+LABEL org.opencontainers.image.title="Meteocam" \
       org.opencontainers.image.description="Configuration and management tool for timelapse videos" \
       org.opencontainers.image.vendor="kernelkaribou" \
       org.opencontainers.image.source="https://github.com/kernelkaribou/chronosnap" \

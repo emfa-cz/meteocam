@@ -4342,7 +4342,7 @@ async function showImportPreview() {
             : '';
         metaBanner.innerHTML = `
             <div class="info-box" style="margin-bottom:0.75rem;border-left:3px solid var(--primary);">
-                <strong>ChronoSnap Export Detected</strong><br>
+                <strong>Meteocam Export Detected</strong><br>
                 <small style="color:var(--text-secondary);">
                     Original job: "${escapeHtml(m.name || 'Unknown')}"${details.length ? '<br>' + details.join(' · ') : ''}
                 </small>${tagHtml}
@@ -5889,7 +5889,7 @@ function renderDiskChart(data, colors) {
         type: 'doughnut',
         data: {
             labels: [
-                `ChronoSnap (${formatBytes(appUsed)})`,
+                `Meteocam (${formatBytes(appUsed)})`,
                 `Other (${formatBytes(otherUsed)})`,
                 `Free (${formatBytes(free)})`
             ],
@@ -6037,7 +6037,7 @@ async function loadSettings() {
     try {
         const ver = await apiRequest('/settings/version');
         const el = document.getElementById('app-version');
-        if (el) el.textContent = `ChronoSnap v${ver.version}`;
+        if (el) el.textContent = `Meteocam v${ver.version}`;
         if (ver.update_available && ver.latest) {
             const badge = document.getElementById('update-badge');
             if (badge) {

@@ -5,11 +5,11 @@
 # Usage: ./run.sh (handles build, run, teardown, and exit-code propagation)
 
 services:
-  chronosnap:
+  meteocam:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: chronosnap:e2e-test
+    image: meteocam:e2e-test
     environment:
       - PUID=1000
       - PGID=1000
@@ -37,15 +37,15 @@ services:
       start_period: 15s
 
   test-runner:
-    image: chronosnap:e2e-test
+    image: meteocam:e2e-test
     depends_on:
-      chronosnap:
+      meteocam:
         condition: service_healthy
     entrypoint: ["python3"]
     command: ["/tests/runner.py"]
     environment:
-      - CHRONOSNAP_BASE_URL=http://chronosnap:8080
-      - CHRONOSNAP_DB_PATH=/app/data/chronosnap.db
+      - METEOCAM_BASE_URL=http://meteocam:8080
+      - METEOCAM_DB_PATH=/app/data/meteocam.db
     volumes:
       - ./:/tests:ro
       # Not :ro: SQLite's WAL mode needs to open the -shm index file in

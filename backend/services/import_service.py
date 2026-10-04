@@ -787,7 +787,7 @@ def analyze_staging(session_id: str) -> Dict[str, Any]:
     """Analyze all files in a staging session.
     
     Returns structured analysis with images, videos, errors, and summary stats.
-    Detects job.json from ChronoSnap exports and returns metadata for pre-filling.
+    Detects job.json from Meteocam exports and returns metadata for pre-filling.
     """
     from .maintenance import extract_timestamp_from_file
     

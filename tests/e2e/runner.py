@@ -2,7 +2,7 @@
 """
 E2E test suite entrypoint.
 
-Runs an explicit, ordered list of scenarios against a live ChronoSnap
+Runs an explicit, ordered list of scenarios against a live Meteocam
 instance. Scenarios share a `ctx` dict — later scenarios rely on state
 (job/video/tag IDs) created by earlier ones, so order matters and scenarios
 are intentionally NOT auto-discovered (see
@@ -29,8 +29,8 @@ from scenarios import (
     cleanup,
 )
 
-BASE_URL = os.environ.get("CHRONOSNAP_BASE_URL", "http://chronosnap:8080")
-DB_PATH = os.environ.get("CHRONOSNAP_DB_PATH", "/app/data/chronosnap.db")
+BASE_URL = os.environ.get("METEOCAM_BASE_URL", "http://meteocam:8080")
+DB_PATH = os.environ.get("METEOCAM_DB_PATH", "/app/data/meteocam.db")
 
 SCENARIOS = [
     ("health", health.run),

@@ -93,7 +93,7 @@ def _send_webhook_event_sync(event: str, job_name: str, job_id: int,
         title = f"Retention Cleanup: {job_name}"
         message = f"Expired snapshots older than the retention window were deleted from {job_name}."
     else:
-        title = f"ChronoSnap: {job_name}"
+        title = f"Meteocam: {job_name}"
         message = f"Event '{event}' for {job_name}."
 
     template = settings['webhook_payload_template'] or DEFAULT_PAYLOAD_TEMPLATE
@@ -130,8 +130,8 @@ def _send_webhook_event_sync(event: str, job_name: str, job_id: int,
 
 def send_test_webhook(url: str, template: str) -> tuple[bool, str]:
     """Send a test webhook notification. Returns (success, message)."""
-    title = "Test Alert: ChronoSnap"
-    message = "This is a test notification from ChronoSnap webhook configuration."
+    title = "Test Alert: Meteocam"
+    message = "This is a test notification from Meteocam webhook configuration."
 
     payload_str = template.replace('{job_name}', 'Test Job')
     payload_str = payload_str.replace('{job_id}', '0')

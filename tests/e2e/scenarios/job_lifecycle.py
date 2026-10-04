@@ -6,7 +6,7 @@ actually vary anything between calls).
 """
 from datetime import datetime, timedelta, timezone
 
-PICSUM_URL = "https://picsum.photos/seed/chronosnap-e2e/200.jpg"
+PICSUM_URL = "https://picsum.photos/seed/meteocam-e2e/200.jpg"
 
 
 def run(ctx):

@@ -1,6 +1,6 @@
 {
-  "name": "ChronoSnap",
-  "short_name": "ChronoSnap",
+  "name": "Meteocam",
+  "short_name": "Meteocam",
   "description": "Self-hosted timelapse capture management",
   "start_url": "/",
   "display": "standalone",

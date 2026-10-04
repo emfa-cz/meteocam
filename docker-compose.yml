@@ -1,7 +1,7 @@
 services:
-  chronosnap:
+  meteocam:
     build: .
-    container_name: chronosnap
+    container_name: meteocam
     environment:
       # Recommended environment variables:
       - PUID=1000 

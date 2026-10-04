@@ -1,10 +1,10 @@
 services:
-  chronosnap:
+  meteocam:
     build:
       context: .
       dockerfile: Dockerfile
-    image: chronosnap:dev
-    container_name: chronosnap-dev
+    image: meteocam:dev
+    container_name: meteocam-dev
     environment:
       - PUID=1000
       - PGID=1000

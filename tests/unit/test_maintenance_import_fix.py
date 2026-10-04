@@ -48,7 +48,7 @@ def test_import_orphaned_files_rejects_path_outside_job_directory(isolated_db, c
         job_id = insert_job(conn, capture_path="1_myjob")
     _make_job_dir(captures_base, job_id)
 
-    secret_file = tmp_path / "chronosnap.db"
+    secret_file = tmp_path / "meteocam.db"
     secret_file.write_text("pretend this is the sqlite database with the API key")
 
     result = import_orphaned_files(job_id, [

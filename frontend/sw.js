@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chronosnap-v1';
+const CACHE_NAME = 'meteocam-v1';
 const SHELL_ASSETS = [
   '/',
   '/static/css/style.css',

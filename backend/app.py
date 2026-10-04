@@ -1,5 +1,5 @@
 """
-Main FastAPI application for ChronoSnap
+Main FastAPI application for Meteocam
 """
 from fastapi import FastAPI, Depends, Request
 from fastapi.staticfiles import StaticFiles
@@ -113,7 +113,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="ChronoSnap",
+    title="Meteocam",
     description="Configuration and management tool for timelapse videos",
     version=get_app_version(),
     lifespan=lifespan,

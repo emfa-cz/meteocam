@@ -9,12 +9,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-IMAGE_TAG="chronosnap:unit-test"
+IMAGE_TAG="meteocam:unit-test"
 
 echo "==> Building application image (${IMAGE_TAG})..."
-docker build -t "$IMAGE_TAG" -f Dockerfile . >/tmp/chronosnap-unit-build.log 2>&1 || {
-    echo "Build failed, see /tmp/chronosnap-unit-build.log"
-    tail -n 60 /tmp/chronosnap-unit-build.log
+docker build -t "$IMAGE_TAG" -f Dockerfile . >/tmp/meteocam-unit-build.log 2>&1 || {
+    echo "Build failed, see /tmp/meteocam-unit-build.log"
+    tail -n 60 /tmp/meteocam-unit-build.log
     exit 1
 }
 

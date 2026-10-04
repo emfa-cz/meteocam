@@ -49,7 +49,7 @@ def run(ctx):
         assert _CapturingHandler.received, "listener never received the webhook POST"
 
         payload = json.loads(_CapturingHandler.received[0])
-        assert "ChronoSnap" in payload.get("title", ""), f"unexpected payload: {payload}"
+        assert "Meteocam" in payload.get("title", ""), f"unexpected payload: {payload}"
     finally:
         server.shutdown()
         thread.join(timeout=5)
