@@ -241,7 +241,7 @@ def check_retention(force: bool = False) -> None:
     snapshots can never stall the capture scheduler loop. Pass force=True to
     bypass the daily throttle (used by tests).
     """
-    global _last_sweep_date
+    global _last_sweep_date, _sweep_in_progress
 
     now = get_now()
     today = now.date()
