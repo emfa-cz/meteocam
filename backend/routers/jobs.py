@@ -19,6 +19,10 @@ from ..services.capture_scheduler import get_scheduler
 from ..services.maintenance import scan_job_files, cleanup_missing_captures, import_orphaned_files
 from ..services.job_state import calculate_job_state
 from ..services.auto_builder import get_next_auto_build_at
+from ..services.retention import (
+    get_retention_cutoff, get_next_retention_cleanup_at, purge_expired_captures,
+)
+from ..services.webhook import send_webhook_event
 from ..utils import get_now, to_iso, parse_iso, ensure_timezone_aware
 from ..helpers.db_helpers import get_or_404, fetch_tags_for_jobs, set_job_tags
 from ..helpers.file_helpers import (
@@ -71,13 +75,13 @@ async def create_job(job: JobCreate):
                 interval_seconds, framerate, capture_path, naming_pattern,
                 time_window_enabled, time_window_start, time_window_end,
                 warning_threshold,
-                auto_build_enabled, auto_build_interval_hours, auto_build_fps,
+                auto_build_enabled, auto_build_interval_hours, auto_build_time, auto_build_fps,
                 auto_build_quality, auto_build_resolution, auto_build_text_overlay,
-                capture_quality, capture_resolution,
+                capture_quality, capture_resolution, retention_days,
                 source_width, source_height,
                 last_auto_build_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             job.name, job.url, job.stream_type.value,
             to_iso(job.start_datetime),
@@ -90,12 +94,14 @@ async def create_job(job: JobCreate):
             job.warning_threshold,
             1 if job.auto_build_enabled else 0,
             job.auto_build_interval_hours,
+            job.auto_build_time if job.auto_build_enabled else None,
             job.auto_build_fps,
             job.auto_build_quality,
             job.auto_build_resolution,
             job.auto_build_text_overlay,
             job.capture_quality,
             job.capture_resolution,
+            job.retention_days,
             job.source_width,
             job.source_height,
             now_str if job.auto_build_enabled else None,
@@ -339,7 +345,15 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.auto_build_interval_hours is not None:
             updates.append("auto_build_interval_hours = ?")
             values.append(job_update.auto_build_interval_hours)
-        
+
+        # Setting an explicit build time switches auto-build from interval mode
+        # to daily-at-time mode; clearing it ('' or null) falls back to the interval.
+        # The build timer is deliberately left untouched so the first
+        # time-of-day build still covers captures since the previous build.
+        if 'auto_build_time' in job_update.model_fields_set:
+            updates.append("auto_build_time = ?")
+            values.append(job_update.auto_build_time or None)
+
         if job_update.auto_build_fps is not None:
             updates.append("auto_build_fps = ?")
             values.append(job_update.auto_build_fps)
@@ -363,6 +377,13 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.capture_resolution is not None:
             updates.append("capture_resolution = ?")
             values.append(job_update.capture_resolution)
+
+        if job_update.retention_days is not None:
+            updates.append("retention_days = ?")
+            values.append(job_update.retention_days)
+            logger.info(
+                f"Job {job_id}: retention set to {job_update.retention_days or 'unlimited'} day(s)"
+            )
         
         # Track manual status changes
         manual_status_change = False
@@ -657,6 +678,70 @@ async def import_job_maintenance(job_id: int, import_data: MaintenanceImport):
     except Exception as e:
         logger.error(f"Error during maintenance import for job {job_id}: {str(e)}")
         raise HTTPException(status_code=500, detail="Maintenance import failed")
+
+
+# ── Snapshot retention ───────────────────────────────────────────────────
+
+@router.get("/{job_id}/retention")
+async def get_retention_status(job_id: int):
+    """
+    Report the job's snapshot retention window and how many snapshots the next
+    automatic sweep would remove. Favourite snapshots are never auto-deleted.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        job = get_or_404(cursor, "SELECT * FROM jobs WHERE id = ?", (job_id,), "Job not found")
+
+        cutoff = get_retention_cutoff(job)
+        if cutoff:
+            cursor.execute(
+                """SELECT COUNT(*) FROM captures
+                   WHERE job_id = ? AND captured_at < ? AND COALESCE(is_favorite, 0) = 0""",
+                (job_id, cutoff)
+            )
+            expired_count = cursor.fetchone()[0]
+        else:
+            expired_count = 0
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM captures WHERE job_id = ? AND COALESCE(is_favorite, 0) = 1",
+            (job_id,)
+        )
+        favorite_count = cursor.fetchone()[0]
+
+    return {
+        "retention_days": job.get('retention_days') or 0,
+        "enabled": (job.get('retention_days') or 0) > 0,
+        "cutoff": cutoff,
+        "expired_count": expired_count,
+        "favorites_protected": favorite_count,
+        "next_cleanup_at": get_next_retention_cleanup_at(job),
+    }
+
+
+@router.post("/{job_id}/retention/purge")
+async def purge_job_retention(job_id: int):
+    """
+    Immediately delete snapshots older than the job's retention window instead of
+    waiting for the next automatic sweep.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        job = get_or_404(cursor, "SELECT * FROM jobs WHERE id = ?", (job_id,), "Job not found")
+
+    if not (job.get('retention_days') or 0):
+        raise HTTPException(status_code=400, detail="Snapshot retention is not enabled for this job")
+
+    result = purge_expired_captures(job)
+    if result['deleted']:
+        send_webhook_event('retention_cleanup', job['name'], job_id)
+        add_event(
+            f"Retention: deleted {result['deleted']} snapshot(s) older than "
+            f"{job['retention_days']} day(s) from '{job['name']}'",
+            "job",
+            {"job_id": job_id, "deleted": result['deleted'], "retention_days": job['retention_days']}
+        )
+    return result
 
 
 # ── Job Export ───────────────────────────────────────────────────────────

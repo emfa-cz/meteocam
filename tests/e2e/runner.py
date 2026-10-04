@@ -25,6 +25,7 @@ from scenarios import (
     storage_and_events,
     webhook,
     scheduler_completion,
+    retention,
     cleanup,
 )
 
@@ -42,6 +43,7 @@ SCENARIOS = [
     ("storage_and_events", storage_and_events.run),
     ("webhook_delivery", webhook.run),
     ("scheduler_completion", scheduler_completion.run),
+    ("retention", retention.run),
     ("cleanup", cleanup.run),
 ]
 

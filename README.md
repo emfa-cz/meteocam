@@ -63,7 +63,8 @@ ChronoSnap runs as a single Docker container with a built-in web interface. No e
 
 - Build timelapse videos from any capture range with adjustable resolution, framerate, and quality
 - Text overlay with dynamic variables (job name, timestamp, frame count, etc.) and live preview
-- Automated builds on configurable intervals with webhook notifications
+- Automated builds on configurable intervals, or pinned to a specific time of day (e.g. every night at 23:15)
+- Automatic snapshot retention — delete captures older than a set number of days to bound disk usage
 - Download timelapses as GIF with loop/single-play options
 - Background processing with real-time progress tracking
 
@@ -371,6 +372,50 @@ Ideal for yearly comparisons, landscape changes, or long-duration monitoring.
 
 ---
 
+## Automated Builds and Snapshot Retention
+
+Two per-job settings keep long-running jobs hands-off.
+
+### Build at a Specific Time
+
+By default auto-build runs on an interval (every *N* hours since the last build),
+which drifts as build duration and downtime accumulate. Setting **Build at a
+Specific Time** (e.g. `23:15`) switches the job to a wall-clock schedule: the
+video is built once per local calendar day at exactly that time.
+
+- The build time is interpreted in your configured `TZ` timezone
+- Only one build happens per local day, even across restarts
+- Each build still only covers captures since the previous build, so videos stay incremental
+- **Next Auto-Build** in the job sidebar shows the exact upcoming build moment
+- Clearing the time reverts the job to interval-based builds
+
+A daily build at a time just after the capture time window closes is a good
+default: it captures a full day of activity and produces one video per day.
+
+### Snapshot Retention
+
+Long-term jobs accumulate snapshots indefinitely. **Auto-Delete Snapshots After**
+sets a retention window in days (`3`, `7`, `30`, …; `0` keeps everything).
+
+- A background sweep runs once a day and deletes expired snapshots, their
+  thumbnails, and their database records, then updates the job's storage totals
+- Favourite snapshots are **never** auto-deleted — a favourite is an explicit "keep this"
+- Snapshots still inside a pending auto-build's capture window are never
+  auto-deleted, so a short retention window can't destroy the frames the next
+  build is about to render
+- Jobs with a video build currently running are skipped so an in-progress render
+  never loses its input frames
+- `GET /api/jobs/{id}/retention` reports the window and how many snapshots are
+  currently expired; `POST /api/jobs/{id}/retention/purge` runs the sweep immediately
+  (also available as **Run Cleanup Now** in the job detail view)
+
+Retention only removes snapshots, never built timelapse videos, so videos you have
+already produced are kept regardless of the window. Pick a window comfortably longer
+than your longest manual build range, otherwise a "full history" manual build will
+find missing frames.
+
+---
+
 ## Template Variables
 
 ChronoSnap uses template variables in two places: **capture naming patterns** (file names for saved images) and **text overlays** (burned-in text on timelapse frames). Variables are wrapped in curly braces and replaced with real values at capture or build time.
@@ -501,6 +546,20 @@ curl -X POST http://localhost:8080/api/videos/ \
   }'
 ```
 
+**Example: Enable a nightly auto-build and 3-day snapshot retention**
+
+```bash
+curl -X PATCH http://localhost:8080/api/jobs/1 \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "auto_build_enabled": true,
+    "auto_build_time": "23:15",
+    "auto_build_resolution": "1920x1080",
+    "retention_days": 3
+  }'
+```
+
 **Example: List all jobs and their status**
 
 ```bash
@@ -523,6 +582,9 @@ Capture frequency and image resolution are the primary drivers of storage usage.
 - Every 60 seconds: ~1.5 GB/day
 - Every 5 minutes: ~300 MB/day
 - Once per day: ~2 MB/day
+
+For unattended long-running jobs, set a [snapshot retention window](#automated-builds-and-snapshot-retention)
+so disk usage stays bounded instead of growing for the lifetime of the job.
 
 ### Backup
 

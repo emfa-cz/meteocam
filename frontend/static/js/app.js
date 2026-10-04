@@ -1131,6 +1131,12 @@ function renderJobSidebar(job, capturesData) {
     const nextAutoBuildHtml = job.next_auto_build_at && job.auto_build_enabled
         ? `<div><strong>Next Auto-Build:</strong> ${formatDateTime(job.next_auto_build_at)}</div>` : '';
 
+    const autoBuildTimeHtml = job.auto_build_time
+        ? `<div><strong>Auto-Build Time:</strong> daily at ${escapeHtml(job.auto_build_time)}</div>` : '';
+
+    const retentionHtml = job.retention_days > 0
+        ? `<div><strong>Retention:</strong> <span title="Snapshots older than this are deleted automatically once a day. Favourites are kept.">${job.retention_days} day${job.retention_days === 1 ? '' : 's'}</span></div>` : '';
+
     return `
         ${capturesData.captures?.length > 0 ? `
             <img src="${API_BASE}/captures/${capturesData.captures[0].id}/image" alt="Latest capture" onclick="openOverlayLightbox(this)" title="Click to enlarge">
@@ -1141,6 +1147,8 @@ function renderJobSidebar(job, capturesData) {
             ${job.end_datetime ? `<div><strong>End:</strong> ${formatDateTimeNoSeconds(job.end_datetime)}</div>` : ''}
             ${nextCaptureHtml}
             ${nextAutoBuildHtml}
+            ${autoBuildTimeHtml}
+            ${retentionHtml}
             ${lastCaptureHtml}
             <div><strong>Storage:</strong> ${formatBytes(job.storage_size)}</div>
             <div><strong>Pattern:</strong> <span class="text-xs" style="color: var(--text-secondary);">${escapeHtml(job.naming_pattern || '{job_name}_{count}_{timestamp}')}</span></div>
@@ -1415,6 +1423,17 @@ function renderJobAutoBuildSection(job) {
                         </div>
                     </div>
                 </div>
+                <div class="form-group" style="margin-bottom: 0.75rem;">
+                    <label>Build at a Specific Time <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(optional — overrides the interval, builds once a day)</small></label>
+                    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                        <div class="time-picker-container" style="margin: 0;">
+                            <input type="time" id="edit_auto_build_time_time" class="form-control" style="padding: 0.3rem 0.5rem;">
+                        </div>
+                        <input type="hidden" id="edit_auto_build_time">
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="clearAutoBuildTime('edit')">Clear</button>
+                        <small style="color: var(--text-secondary);">Builds every day at this local time</small>
+                    </div>
+                </div>
                 <div class="form-row">
                     <div class="form-group flex-1">
                         <label>FPS</label>
@@ -1441,6 +1460,30 @@ function renderJobAutoBuildSection(job) {
                 </div>
                 <div id="edit-ab-overlay-container"></div>
                 ${job.last_auto_build_at ? `<small style="color: var(--text-secondary);">Last auto-build: ${formatDateTime(job.last_auto_build_at)}</small>` : ''}
+            </div>
+        </div>
+
+        <div class="form-section">
+            <div class="form-section-title">Snapshot Retention</div>
+            <div class="form-group" style="margin-bottom: 0.5rem;">
+                <label style="display: flex; align-items: baseline; gap: 0.5rem;">
+                    Auto-Delete Snapshots After
+                    <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(0 = keep forever)</small>
+                </label>
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                    <input type="number" id="edit_retention_days" class="form-control" min="0" max="3650" value="${job.retention_days || 0}" style="width: 100px;">
+                    <small style="color: var(--text-secondary);">days</small>
+                    <div class="auto-build-presets" style="display: flex; gap: 0.25rem; flex-wrap: wrap; margin-left: 0.5rem;">
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="setRetentionDays('edit_retention_days', 3)">3 days</button>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="setRetentionDays('edit_retention_days', 7)">1 week</button>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="setRetentionDays('edit_retention_days', 30)">1 month</button>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="setRetentionDays('edit_retention_days', 0)">Keep all</button>
+                    </div>
+                </div>
+                <small style="color: var(--text-secondary); display: block; margin-top: 0.35rem;">
+                    Expired snapshots are deleted automatically once a day. Favourites are never auto-deleted.
+                </small>
+                <div id="edit-retention-status" style="margin-top: 0.5rem;"></div>
             </div>
         </div>
     `;
@@ -1493,6 +1536,62 @@ function initJobDetailPostRender(job, capturesData) {
     });
     
     setupJobEditChangeTracking(job);
+    
+    loadRetentionStatus(job);
+}
+
+// Render the current snapshot retention state (expired count + manual sweep)
+// below the retention input in the job detail view.
+async function loadRetentionStatus(job) {
+    const container = document.getElementById('edit-retention-status');
+    if (!container) return;
+    
+    if (!job.retention_days) {
+        container.innerHTML = '';
+        return;
+    }
+    
+    try {
+        const status = await apiRequest(`/jobs/${job.id}/retention`);
+        const parts = [];
+        if (status.expired_count > 0) {
+            parts.push(`<strong style="color: var(--warning-color, var(--primary-color));">${status.expired_count} expired snapshot(s)</strong> ready to delete`);
+        } else {
+            parts.push('No expired snapshots');
+        }
+        if (status.favorites_protected > 0) {
+            parts.push(`${status.favorites_protected} favourite(s) protected`);
+        }
+        if (status.next_cleanup_at) {
+            parts.push(`next automatic cleanup: ${formatDateTime(status.next_cleanup_at)}`);
+        }
+        container.innerHTML = `
+            <small style="color: var(--text-secondary);">${parts.join(' · ')}</small>
+            <div style="margin-top: 0.4rem;">
+                <button type="button" class="btn btn-sm btn-secondary" onclick="purgeExpiredCaptures(${job.id})">
+                    Run Cleanup Now
+                </button>
+            </div>
+        `;
+    } catch (err) {
+        container.innerHTML = '';
+    }
+}
+
+async function purgeExpiredCaptures(jobId) {
+    try {
+        const result = await apiRequest(`/jobs/${jobId}/retention/purge`, { method: 'POST' });
+        if (result.deleted > 0) {
+            showNotification(`Deleted ${result.deleted} expired snapshot(s) (${formatBytes(result.bytes_freed)})`);
+            await loadJobs();
+            await loadJobDetail(jobId);
+        } else {
+            showNotification('No expired snapshots to delete');
+        }
+        refreshEventsSoon();
+    } catch (err) {
+        showNotification(err.message || 'Failed to run retention cleanup', 'error');
+    }
 }
 
 // Compatibility wrapper for internal calls that need to navigate to job detail
@@ -1520,9 +1619,11 @@ async function createJob(event) {
         capture_resolution: {},
         auto_build_enabled: { parse: 'bool' },
         auto_build_interval_hours: { parse: 'int' },
+        auto_build_time: {},
         auto_build_fps: { parse: 'int' },
         auto_build_quality: {},
-        auto_build_resolution: {}
+        auto_build_resolution: {},
+        retention_days: { parse: 'int' }
     });
     
     // Validate framerate
@@ -1588,12 +1689,14 @@ async function createJob(event) {
         time_window_end: values.time_window_enabled ? values.time_window_end : null,
         auto_build_enabled: values.auto_build_enabled,
         auto_build_interval_hours: values.auto_build_interval_hours || 168,
+        auto_build_time: values.auto_build_enabled ? (values.auto_build_time || null) : null,
         auto_build_fps: values.auto_build_fps || 30,
         auto_build_quality: values.auto_build_quality || 'medium',
         auto_build_resolution: values.auto_build_resolution || '1920x1080',
         auto_build_text_overlay: values.auto_build_enabled ? JSON.stringify(readOverlayConfig('create-ab')) : null,
         capture_quality: values.capture_quality || 'maximum',
         capture_resolution: values.capture_resolution || 'native',
+        retention_days: values.retention_days || 0,
         source_width: _nativeDimensions['capture_resolution']?.w || null,
         source_height: _nativeDimensions['capture_resolution']?.h || null,
         tag_ids: getSelectedTagIds('create-job-tags')
@@ -1649,9 +1752,11 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_capture_resolution',
         'edit_auto_build_enabled',
         'edit_auto_build_interval_hours',
+        'edit_auto_build_time_time',
         'edit_auto_build_fps',
         'edit_auto_build_quality',
         'edit_auto_build_resolution',
+        'edit_retention_days',
         'edit-ab-overlay-enabled',
         'edit-ab-overlay-text',
         'edit-ab-overlay-font',
@@ -1840,6 +1945,28 @@ function setAutoBuildInterval(inputId, hours) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+// Clear the "build at a specific time" override so the build falls back to the
+// interval-based schedule. context is 'create' or 'edit'.
+function clearAutoBuildTime(context) {
+    const baseId = context === 'edit' ? 'edit_auto_build_time' : 'auto_build_time';
+    const timeInput = document.getElementById(`${baseId}_time`);
+    const hiddenInput = document.getElementById(baseId);
+    if (timeInput) timeInput.value = '';
+    if (hiddenInput) {
+        hiddenInput.value = '';
+        hiddenInput.dispatchEvent(new Event('change'));
+    }
+    if (timeInput) timeInput.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function setRetentionDays(inputId, days) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    input.value = days;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 async function saveJobChanges(jobId) {
     // Collect all form values
     const interval = parseInt(document.getElementById('edit_interval_seconds').value);
@@ -1854,11 +1981,13 @@ async function saveJobChanges(jobId) {
     const warningThreshold = parseInt(document.getElementById('edit_warning_threshold').value) || 3;
     const autoBuildEnabled = document.getElementById('edit_auto_build_enabled').checked;
     const autoBuildIntervalHours = parseInt(document.getElementById('edit_auto_build_interval_hours').value) || 168;
+    const autoBuildTime = (document.getElementById('edit_auto_build_time')?.value || '').trim();
     const autoBuildFps = parseInt(document.getElementById('edit_auto_build_fps').value) || 30;
     const autoBuildQuality = document.getElementById('edit_auto_build_quality').value;
     const autoBuildResolution = document.getElementById('edit_auto_build_resolution').value;
     const captureQuality = document.getElementById('edit_capture_quality').value;
     const captureResolution = document.getElementById('edit_capture_resolution').value;
+    const retentionDays = Math.max(0, parseInt(document.getElementById('edit_retention_days').value) || 0);
     
     // Validate required fields
     if (!url) {
@@ -1910,12 +2039,14 @@ async function saveJobChanges(jobId) {
         warning_threshold: warningThreshold,
         auto_build_enabled: autoBuildEnabled,
         auto_build_interval_hours: autoBuildIntervalHours,
+        auto_build_time: autoBuildEnabled ? (autoBuildTime || null) : null,
         auto_build_fps: autoBuildFps,
         auto_build_quality: autoBuildQuality,
         auto_build_resolution: autoBuildResolution,
         auto_build_text_overlay: JSON.stringify(readOverlayConfig('edit-ab')),
         capture_quality: captureQuality,
-        capture_resolution: captureResolution
+        capture_resolution: captureResolution,
+        retention_days: retentionDays
     };
     
     try {
@@ -4662,6 +4793,14 @@ async function duplicateJob(jobId) {
             document.getElementById('auto_build_quality').value = job.auto_build_quality || 'medium';
             document.getElementById('auto_build_resolution').value = job.auto_build_resolution || '1920x1080';
             
+            // Copy daily build time (time picker writes through to the hidden field)
+            if (job.auto_build_time) {
+                document.getElementById('auto_build_time_time').value = job.auto_build_time;
+                document.getElementById('auto_build_time_time').dispatchEvent(new Event('change'));
+            } else {
+                clearAutoBuildTime('create');
+            }
+            
             // Copy text overlay settings
             if (job.auto_build_text_overlay) {
                 try {
@@ -4683,6 +4822,9 @@ async function duplicateJob(jobId) {
         
         updateEndDateMin();
         showModal('create-job-modal');
+        
+        // Copy snapshot retention
+        document.getElementById('retention_days').value = job.retention_days || 0;
         
         // Pre-select tags from source job
         renderTagPicker('create-job-tags', (job.tags || []).map(t => t.id));
@@ -5453,10 +5595,11 @@ function closeMaintenance() {
 // ===== Custom 24-Hour Time Picker Functions =====
 
 function initializeTimePickers() {
-    // Setup universal time input sync for time window fields only
+    // Setup universal time input sync for time window and auto-build time fields
     // Date/time pickers are set up per-modal to avoid conflicts
     setupTimeInputSync('time_window_start');
     setupTimeInputSync('time_window_end');
+    setupTimeInputSync('auto_build_time');
     
     // Set default start time to now
     setDefaultStartTime();
@@ -5520,14 +5663,20 @@ function setDefaultStartTime() {
 }
 
 function initializeEditTimePickers(job) {
-    // Setup universal time input sync for time windows
+    // Setup universal time input sync for time windows and the auto-build time
     setupTimeInputSync('edit_time_window_start');
     setupTimeInputSync('edit_time_window_end');
+    setupTimeInputSync('edit_auto_build_time');
     
     // Set initial values for time window if enabled
     if (job.time_window_enabled && job.time_window_start && job.time_window_end) {
         setTimeInputValue('edit_time_window_start', job.time_window_start);
         setTimeInputValue('edit_time_window_end', job.time_window_end);
+    }
+    
+    // Set initial value for the daily auto-build time
+    if (job.auto_build_time) {
+        setTimeInputValue('edit_auto_build_time', job.auto_build_time);
     }
     
     // Set initial value for end datetime if present

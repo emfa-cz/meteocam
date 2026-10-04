@@ -240,6 +240,55 @@ test('buildVideoCardHtml: malicious video name cannot break out of title="..."',
     assert.ok(!html.includes('<script>alert(1)</script>'), 'raw <script> must not appear unescaped');
 });
 
+// --- 3b. Job sidebar renders the new auto-build time / retention fields ---
+// renderJobSidebar() is a pure string builder, so it can be exercised
+// directly against the minimal shim.
+function sidebarJob(overrides) {
+    return Object.assign({
+        id: 1,
+        name: 'myjob',
+        status: 'active',
+        start_datetime: '2024-01-01T00:00:00Z',
+        end_datetime: null,
+        next_scheduled_capture_at: null,
+        next_capture_at: null,
+        next_auto_build_at: null,
+        auto_build_enabled: 1,
+        auto_build_time: null,
+        retention_days: 0,
+        storage_size: 0,
+        naming_pattern: '{job_name}_{count}_{timestamp}',
+        capture_path: '1_myjob',
+        video_count: 0,
+    }, overrides || {});
+}
+
+test('renderJobSidebar shows the daily build time and retention window when set', () => {
+    const html = sandbox.renderJobSidebar(
+        sidebarJob({ auto_build_time: '23:15', retention_days: 3 }),
+        { captures: [] }
+    );
+    assert.ok(html.includes('Auto-Build Time:'), 'expected an Auto-Build Time row');
+    assert.ok(html.includes('23:15'), `expected 23:15 in the sidebar, got: ${html}`);
+    assert.ok(html.includes('3 days'), 'expected the 3-day retention window to be shown');
+});
+
+test('renderJobSidebar hides build time / retention when they are off', () => {
+    const html = sandbox.renderJobSidebar(sidebarJob(), { captures: [] });
+    assert.ok(!html.includes('Auto-Build Time:'), 'Auto-Build Time row should be omitted');
+    assert.ok(!html.includes('Retention:'), 'Retention row should be omitted');
+});
+
+test('renderJobSidebar escapes a malicious auto_build_time (text-node position)', () => {
+    const payload = '<img src=x onerror=alert(1)>';
+    const html = sandbox.renderJobSidebar(
+        sidebarJob({ auto_build_time: payload }),
+        { captures: [] }
+    );
+    assert.ok(!html.includes('<img src=x'), `raw payload must not appear unescaped: ${html}`);
+    assert.ok(html.includes('&lt;img src=x'), `expected the payload to be escaped: ${html}`);
+});
+
 // --- 4. Static regression guard ----------------------------------------
 // The exact fields fixed in this change; if any of these are ever rewritten
 // back to escapeHtml() in an attribute-value position, this test fails.

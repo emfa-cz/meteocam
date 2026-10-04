@@ -15,6 +15,7 @@ from .image_capture import capture_image
 from .job_state import calculate_job_state, should_execute_capture
 from .webhook import send_webhook_event
 from .auto_builder import check_auto_builds, reset_stuck_auto_builds
+from .retention import check_retention
 from .event_service import add_event
 
 logger = logging.getLogger(__name__)
@@ -224,6 +225,12 @@ class CaptureScheduler:
             check_auto_builds()
         except Exception as e:
             logger.error(f"Error checking auto-builds: {e}", exc_info=True)
+
+        # PHASE 5: Apply snapshot retention (throttled to once per day internally)
+        try:
+            check_retention()
+        except Exception as e:
+            logger.error(f"Error applying snapshot retention: {e}", exc_info=True)
     
     def _execute_captures_parallel(self, jobs: list, capture_time: datetime):
         """Execute multiple captures in parallel using ThreadPoolExecutor"""

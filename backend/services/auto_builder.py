@@ -13,6 +13,7 @@ from ..database import get_db, dict_from_row
 from ..utils import get_now, to_iso, parse_iso
 from .video_processor import process_video
 from .event_service import add_event
+from .job_state import parse_time_string
 from .webhook import send_webhook_event
 
 logger = logging.getLogger(__name__)
@@ -64,21 +65,74 @@ def check_auto_builds():
 
 
 def _is_auto_build_due(job: dict, now: datetime) -> bool:
-    """Determine if a job's auto-build is due."""
+    """Determine if a job's auto-build is due.
+
+    Two modes:
+    - Time-of-day (auto_build_time set): builds once per local calendar day,
+      at the configured wall-clock time. The "once per day" guard compares the
+      local date of the last build, so a restart or a missed window never
+      produces two builds on the same day.
+    - Interval (fallback): builds every auto_build_interval_hours.
+    """
     last_build = job.get('last_auto_build_at')
     if not last_build:
         return False
 
     last_build_dt = parse_iso(last_build)
+
+    scheduled_time = job.get('auto_build_time')
+    if scheduled_time:
+        try:
+            today_build = _daily_build_datetime(now, scheduled_time)
+        except (ValueError, IndexError):
+            # Corrupt value in the DB — fall back to interval mode rather than
+            # letting one bad row break the whole auto-build pass.
+            logger.warning(
+                f"Job {job.get('id')}: invalid auto_build_time '{scheduled_time}', "
+                f"falling back to the build interval"
+            )
+        else:
+            # Already built on the current local day
+            if last_build_dt.date() >= now.date():
+                return False
+            return now >= today_build
+
     interval = timedelta(hours=job.get('auto_build_interval_hours', 168))
     return now >= last_build_dt + interval
+
+
+def _daily_build_datetime(reference: datetime, hhmm: str) -> datetime:
+    """Combine a reference date with an HH:MM string, preserving the local tz.
+
+    Uses datetime.combine (not timedelta arithmetic) so the result stays on the
+    correct wall-clock time across DST transitions.
+    """
+    tzinfo = reference.tzinfo
+    return datetime.combine(reference.date(), parse_time_string(hhmm), tzinfo=tzinfo)
 
 
 def get_next_auto_build_at(job: dict) -> Optional[str]:
     """Calculate the next auto-build time for a job. Returns ISO string or None."""
     if not job.get('auto_build_enabled') or not job.get('last_auto_build_at'):
         return None
+
     last_build_dt = parse_iso(job['last_auto_build_at'])
+    scheduled_time = job.get('auto_build_time')
+
+    if scheduled_time:
+        now = get_now()
+        try:
+            today_build = _daily_build_datetime(now, scheduled_time)
+        except (ValueError, IndexError):
+            logger.warning(f"Job {job.get('id')}: invalid auto_build_time '{scheduled_time}', falling back to interval")
+        else:
+            # Not yet built on the current local day: today if the time is still
+            # ahead of us (or just passed and the build is pending), else tomorrow.
+            if last_build_dt.date() < now.date():
+                return to_iso(today_build)
+            tomorrow = now.date() + timedelta(days=1)
+            return to_iso(datetime.combine(tomorrow, parse_time_string(scheduled_time), tzinfo=now.tzinfo))
+
     interval = timedelta(hours=job.get('auto_build_interval_hours', 168))
     return to_iso(last_build_dt + interval)
 

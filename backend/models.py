@@ -5,6 +5,22 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 from enum import Enum
+import re
+
+# Accepts 'H:MM' through 'HH:MM' — same pattern used for time windows
+TIME_OF_DAY_PATTERN = re.compile(r'^([01]?[0-9]|2[0-3]):[0-5][0-9]$')
+
+
+def validate_time_of_day(value: Optional[str], field_name: str = "Time") -> Optional[str]:
+    """Validate an optional HH:MM time-of-day string. Empty/None passes through."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if not TIME_OF_DAY_PATTERN.match(value):
+        raise ValueError(f"{field_name} must be in HH:MM format (e.g., '23:15')")
+    return value
 
 
 class StreamType(str, Enum):
@@ -42,12 +58,14 @@ class JobCreate(BaseModel):
     warning_threshold: int = Field(default=3, ge=1, le=50, description="Consecutive failures before warning state")
     auto_build_enabled: bool = Field(default=False, description="Enable automatic timelapse builds")
     auto_build_interval_hours: int = Field(default=168, ge=1, le=8760, description="Hours between auto-builds")
+    auto_build_time: Optional[str] = Field(None, description="Build every day at this local time in HH:MM format (e.g. '23:15'). Overrides the interval when set.")
     auto_build_fps: int = Field(default=30, gt=0, description="FPS for auto-built videos")
     auto_build_quality: str = Field(default="medium", pattern=r"^(low|medium|high|maximum)$")
     auto_build_resolution: str = Field(default="1920x1080", pattern=r"^\d+x\d+$")
     auto_build_text_overlay: Optional[str] = None  # JSON string of TextOverlayConfig
     capture_quality: str = Field(default="maximum", pattern=r"^(maximum|high|medium|low)$", description="Capture image quality preset")
     capture_resolution: str = Field(default="native", pattern=r"^(native|\d+x\d+)$", description="Capture resolution: 'native' or 'WxH'")
+    retention_days: int = Field(default=0, ge=0, le=3650, description="Auto-delete snapshots older than this many days. 0 keeps snapshots forever.")
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     tag_ids: Optional[List[int]] = None
@@ -69,6 +87,11 @@ class JobCreate(BaseModel):
         if err:
             raise ValueError(err)
         return v
+
+    @field_validator('auto_build_time')
+    @classmethod
+    def check_auto_build_time(cls, v):
+        return validate_time_of_day(v, "Auto-build time")
     
     @model_validator(mode='after')
     def validate_device_url(self):
@@ -132,12 +155,14 @@ class JobUpdate(BaseModel):
     warning_threshold: Optional[int] = Field(None, ge=1, le=50)
     auto_build_enabled: Optional[bool] = None
     auto_build_interval_hours: Optional[int] = Field(None, ge=1, le=8760)
+    auto_build_time: Optional[str] = None
     auto_build_fps: Optional[int] = Field(None, gt=0)
     auto_build_quality: Optional[str] = Field(None, pattern=r"^(low|medium|high|maximum)$")
     auto_build_resolution: Optional[str] = Field(None, pattern=r"^\d+x\d+$")
     auto_build_text_overlay: Optional[str] = None  # JSON string of TextOverlayConfig
     capture_quality: Optional[str] = Field(None, pattern=r"^(maximum|high|medium|low)$")
     capture_resolution: Optional[str] = Field(None, pattern=r"^(native|\d+x\d+)$")
+    retention_days: Optional[int] = Field(None, ge=0, le=3650)
     tag_ids: Optional[List[int]] = None
 
     @field_validator('url')
@@ -146,6 +171,11 @@ class JobUpdate(BaseModel):
         if v is not None and not v.startswith(('http://', 'https://', 'rtsp://', 'rtsps://', '/dev/video')):
             raise ValueError("URL must start with http://, https://, rtsp://, rtsps://, or /dev/video")
         return v
+
+    @field_validator('auto_build_time')
+    @classmethod
+    def check_auto_build_time(cls, v):
+        return validate_time_of_day(v, "Auto-build time")
 
     @model_validator(mode='after')
     def validate_device_url(self):
@@ -190,12 +220,14 @@ class JobResponse(BaseModel):
     warning_threshold: int = 3
     auto_build_enabled: int = 0
     auto_build_interval_hours: int = 168
+    auto_build_time: Optional[str] = None
     auto_build_fps: int = 30
     auto_build_quality: str = "medium"
     auto_build_resolution: str = "1920x1080"
     auto_build_text_overlay: Optional[str] = None
     capture_quality: str = "maximum"
     capture_resolution: str = "native"
+    retention_days: int = 0
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     last_auto_build_at: Optional[str] = None

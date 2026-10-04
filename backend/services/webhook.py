@@ -89,6 +89,9 @@ def _send_webhook_event_sync(event: str, job_name: str, job_id: int,
     elif event == 'auto_build_complete':
         title = f"Auto-Build Complete: {job_name}"
         message = f"{job_name} has finished building an automatic timelapse video."
+    elif event == 'retention_cleanup':
+        title = f"Retention Cleanup: {job_name}"
+        message = f"Expired snapshots older than the retention window were deleted from {job_name}."
     else:
         title = f"ChronoSnap: {job_name}"
         message = f"Event '{event}' for {job_name}."

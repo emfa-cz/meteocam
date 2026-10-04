@@ -35,6 +35,23 @@ def generate_api_key(length: int = 32) -> str:
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
+def ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> bool:
+    """Idempotently add a column to an existing table.
+
+    CREATE TABLE IF NOT EXISTS silently skips tables that already exist, so
+    new columns added to the schema below are invisible to databases created
+    by an older version. This helper performs the missing ALTER TABLE.
+
+    Returns True if the column was added, False if it already existed.
+    """
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column in existing:
+        return False
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    logger.info(f"Migrated '{table}': added column '{column}'")
+    return True
+
+
 def init_db():
     """Initialize the database with required tables"""
     with get_db() as conn:
@@ -76,6 +93,7 @@ def init_db():
                 warning_threshold INTEGER DEFAULT 3,
                 auto_build_enabled INTEGER DEFAULT 0,
                 auto_build_interval_hours INTEGER DEFAULT 168,
+                auto_build_time TEXT,
                 auto_build_fps INTEGER DEFAULT 30,
                 auto_build_quality TEXT DEFAULT 'medium',
                 auto_build_resolution TEXT DEFAULT '1920x1080',
@@ -84,10 +102,16 @@ def init_db():
                 auto_build_text_overlay TEXT,
                 capture_quality TEXT DEFAULT 'maximum',
                 capture_resolution TEXT DEFAULT 'native',
+                retention_days INTEGER DEFAULT 0,
                 source_width INTEGER,
                 source_height INTEGER
             )
         """)
+        
+        # Migrate databases created by older versions (CREATE TABLE IF NOT EXISTS
+        # is a no-op for existing tables)
+        ensure_column(conn, "jobs", "auto_build_time", "TEXT")
+        ensure_column(conn, "jobs", "retention_days", "INTEGER DEFAULT 0")
         
         # Captures table
         cursor.execute("""
