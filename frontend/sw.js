@@ -35,6 +35,11 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
+        // Live camera snapshots (/<job-slug>) change on every capture — never
+        // cache them, or the cache would serve stale frames indefinitely.
+        if (response.headers.get('X-Meteocam-Live-Snapshot')) {
+          return response;
+        }
         const clone = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         return response;

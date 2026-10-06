@@ -68,6 +68,8 @@ Meteocam runs as a single Docker container with a built-in web interface. No ext
 ### Organization
 
 - Tags, favorites, filtering, and side-by-side capture comparison
+- Pin up to 3 jobs to the dashboard to see their latest snapshot at a glance
+- Every job has a stable snapshot URL (`/<job-slug>`) that serves its newest capture as a plain JPEG — embeddable in any page
 - Import/export jobs as archives (ZIP, TAR, GZ, RAR, 7Z) with full metadata preservation
 - Storage dashboard with per-job usage breakdowns and event logging
 - Webhook integration for alerts (compatible with Home Assistant and other platforms)
@@ -413,6 +415,64 @@ find missing frames.
 
 ---
 
+## Live Cameras and Snapshot URLs
+
+Every job exposes its **newest snapshot as a plain JPEG** at a stable URL, and you can
+pin up to **3 jobs** to the dashboard to watch them at a glance.
+
+### Pinning jobs to the dashboard
+
+- Enable **Show on Dashboard** in the job's *Dashboard & Sharing* settings (job detail
+  view) to pin a job. There is no pin control on the jobs list — a small "On Dashboard"
+  badge there just shows which jobs are pinned.
+- Pinned jobs appear in a **Live Cameras** section at the top of the homepage, showing
+  the whole snapshot at its natural aspect ratio (never cropped), sized as a compact
+  at-a-glance tile
+- The dashboard holds at most 3 jobs — the checkbox warns you once the limit is
+  reached, and the API rejects a fourth pin with `409`
+- Tiles refresh on their own: every time a pinned job captures a new snapshot, the
+  tile swaps in the new frame on the next poll (no page reload needed)
+
+### The snapshot URL
+
+Each job gets a URL-safe slug derived from its name when the job is created, and its
+latest snapshot is served from the site root:
+
+```
+http://localhost:8080/front-yard
+```
+
+Point an `<img>` tag at it and you have a self-updating camera view:
+
+```html
+<img src="http://localhost:8080/front-yard" alt="Front Yard">
+```
+
+The URL never changes — only the image behind it does — so it keeps working after a
+capture, a restart, or a rename of the job. **The slug is assigned once at creation and
+is deliberately not regenerated on rename**, so embeds never break silently. The current
+slug is shown as **Snapshot URL** in the job detail sidebar.
+
+A few things worth knowing about that URL:
+
+- **Access is per job.** By default the URL is protected like the rest of the API, so
+  embedding it from another page needs the key in the query string:
+  `http://localhost:8080/front-yard?api_key=YOUR_KEY`. Turn on **Public Snapshot URL**
+  in the job's *Dashboard & Sharing* settings to make that job's URL readable by anyone
+  who can reach your server, with no key at all — which is what you want for a bare
+  `<img>` embed on a public page. It is off by default because that makes the image
+  readable to anyone, so decide per job.
+- If a job has no snapshots yet, it returns `404` rather than a placeholder
+- Slugs never collide, and never shadow the app's own routes — a job named "Storage"
+  becomes `/storage-2`, not `/storage`
+
+> **Tip:** if you only ever open these URLs from the Meteocam web UI itself, you never
+> need the key or the public setting — same-origin requests from the bundled UI are
+> always allowed. The two options above are only about embedding the image somewhere
+> else.
+
+---
+
 ## Template Variables
 
 Meteocam uses template variables in two places: **capture naming patterns** (file names for saved images) and **text overlays** (burned-in text on timelapse frames). Variables are wrapped in curly braces and replaced with real values at capture or build time.
@@ -486,6 +546,7 @@ Meteocam is designed for self-hosted use. No data leaves your network unless you
 **Authentication:**
 - All API endpoints require an API key (auto-generated, visible in Settings)
 - The web interface is exempt from key requirements when accessed from the same origin
+- Per-job snapshot URLs at the site root (`/<job-slug>`) require the key by default. They can be made public per job with the **Public Snapshot URL** setting, for embedding the camera view in a page on another host — off by default, since a public URL means anyone who can reach the server can view that camera's latest frame
 
 **Network hardening:**
 - Security response headers on all requests (content type enforcement, frame embedding prevention, referrer restrictions, permission restrictions)
@@ -562,6 +623,27 @@ curl -X PATCH http://localhost:8080/api/jobs/1 \
 ```bash
 curl http://localhost:8080/api/jobs/ \
   -H "X-API-Key: YOUR_KEY"
+```
+
+**Example: Pin a job to the dashboard and read back the pinned cameras**
+
+```bash
+# Pin job 1 to the dashboard (max 3)
+curl -X PATCH http://localhost:8080/api/jobs/1 \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"dashboard_enabled": true}'
+
+# List the pinned jobs with the ID and timestamp of each one's latest snapshot
+curl http://localhost:8080/api/jobs/dashboard \
+  -H "X-API-Key: YOUR_KEY"
+```
+
+**Example: Fetch a job's latest snapshot as a plain JPEG**
+
+```bash
+# The slug is shown as "Snapshot URL" in the job detail view
+curl -o latest.jpg "http://localhost:8080/front-yard?api_key=YOUR_KEY"
 ```
 
 ---

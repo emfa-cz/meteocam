@@ -52,6 +52,25 @@ def ensure_column(conn: sqlite3.Connection, table: str, column: str, definition:
     return True
 
 
+def _backfill_job_slugs(conn: sqlite3.Connection) -> None:
+    """Assign a URL slug to any job that doesn't have one yet.
+
+    Runs on every startup: existing jobs created before the slug column
+    existed get one here, and a job whose slug was cleared (or whose name
+    was left unset by an early return) is repaired rather than skipped.
+    """
+    from .helpers.slug_helpers import make_job_slug
+
+    rows = conn.execute(
+        "SELECT id, name FROM jobs WHERE slug IS NULL OR slug = ''"
+    ).fetchall()
+    for row in rows:
+        slug = make_job_slug(conn.cursor(), row["name"], row["id"])
+        conn.execute("UPDATE jobs SET slug = ? WHERE id = ?", (slug, row["id"]))
+    if rows:
+        logger.info(f"Assigned slugs to {len(rows)} job(s)")
+
+
 def init_db():
     """Initialize the database with required tables"""
     with get_db() as conn:
@@ -104,7 +123,11 @@ def init_db():
                 capture_resolution TEXT DEFAULT 'native',
                 retention_days INTEGER DEFAULT 0,
                 source_width INTEGER,
-                source_height INTEGER
+                source_height INTEGER,
+                dashboard_enabled INTEGER DEFAULT 0,
+                dashboard_order INTEGER DEFAULT 0,
+                snapshot_public INTEGER DEFAULT 0,
+                slug TEXT
             )
         """)
         
@@ -112,6 +135,15 @@ def init_db():
         # is a no-op for existing tables)
         ensure_column(conn, "jobs", "auto_build_time", "TEXT")
         ensure_column(conn, "jobs", "retention_days", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "dashboard_enabled", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "dashboard_order", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "snapshot_public", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "slug", "TEXT")
+        
+        # Every job needs a slug to publish its latest snapshot at /<slug>.
+        # Backfill lazily instead of maintaining a NOT NULL constraint, so
+        # this stays compatible with rows written by other code paths.
+        _backfill_job_slugs(conn)
         
         # Captures table
         cursor.execute("""
@@ -167,6 +199,12 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_videos_status ON processed_videos(status)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_videos_job_status ON processed_videos(job_id, status)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_jobs_dashboard ON jobs(dashboard_enabled, dashboard_order)")
+        # Partial unique index: every job's slug must be unique, but jobs that
+        # haven't been assigned one yet (NULL) must not collide with each other
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_slug ON jobs(slug) WHERE slug IS NOT NULL AND slug != ''"
+        )
         
         # Tags tables
         cursor.execute("""

@@ -23,6 +23,7 @@ from scenarios import (
     gif_download,
     tags_favorites,
     storage_and_events,
+    dashboard,
     webhook,
     scheduler_completion,
     retention,
@@ -39,8 +40,13 @@ SCENARIOS = [
     ("manual_capture", manual_capture.run),
     ("video_build", video_build.run),
     ("gif_download", gif_download.run),
-    ("tags_and_favorites", tags_favorites.run),
+    ("tags_favorites", tags_favorites.run),
     ("storage_and_events", storage_and_events.run),
+    # Runs after storage_and_events: this scenario creates and deletes several
+    # throwaway jobs, and the in-app event log only keeps the last 12 entries —
+    # running later keeps its churn from evicting the event that scenario
+    # asserts on.
+    ("dashboard", dashboard.run),
     ("webhook_delivery", webhook.run),
     ("scheduler_completion", scheduler_completion.run),
     ("retention", retention.run),

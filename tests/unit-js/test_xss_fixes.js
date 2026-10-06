@@ -192,6 +192,43 @@ test('escapeAttr neutralizes a single-quote-based breakout payload', () => {
     assert.ok(!escaped.includes("'"), `expected no raw single-quote in: ${escaped}`);
 });
 
+// --- 1b. escapeAttrJs() — the JS-literal-inside-an-attribute variant -------
+test('escapeAttrJs escapes single quotes as a JS escape, not an entity', () => {
+    // `&#39;` would be decoded back to a bare `'` by the HTML parser before
+    // the JS is evaluated, terminating the string literal early.
+    assert.strictEqual(sandbox.escapeAttrJs("Bob's Yard"), "Bob\\'s Yard");
+});
+
+test('escapeAttrJs survives the real onclick round-trip for an apostrophe name', () => {
+    // Reproduce the production pattern: onclick="f('${escapeAttrJs(name)}')".
+    // The HTML parser decodes character references before the JS runs, so the
+    // name has to survive that decode and still be a valid JS string literal.
+    const htmlDecode = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    const literal = `'${htmlDecode(sandbox.escapeAttrJs("Bob's Yard"))}'`;
+    const value = new Function(`return ${literal};`)();
+    assert.strictEqual(value, "Bob's Yard");
+});
+
+test('the entity-escaping variant really does break that literal (control)', () => {
+    // Proves the test above is meaningful: escapeAttr()'s `&#39;` is decoded to
+    // a bare quote by the HTML parser, which terminates the string early and
+    // leaves invalid JS. So this really is a fix, not a cosmetic one.
+    const decoded = sandbox.escapeAttr("Bob's Yard").replace(/&#39;/g, "'");
+    assert.throws(() => new Function(`return '${decoded}';`), SyntaxError);
+});
+
+test('escapeAttrJs still neutralizes attribute breakouts', () => {
+    const payload = `x" onmouseover="alert(1)`;
+    const escaped = sandbox.escapeAttrJs(payload);
+    assert.ok(!escaped.includes('"'), `expected no raw double-quote in: ${escaped}`);
+    assert.ok(!escaped.includes('<'), `expected no raw angle bracket in: ${escaped}`);
+});
+
+test('escapeAttrJs doubles backslashes and escapes newlines', () => {
+    assert.strictEqual(sandbox.escapeAttrJs('a\\b'), 'a\\\\b');
+    assert.strictEqual(sandbox.escapeAttrJs('a\nb'), 'a\\nb');
+});
+
 // --- 2. escapeHtml() documents its narrower (text-node-only) guarantee --
 test('escapeHtml escapes angle brackets and ampersands', () => {
     assert.strictEqual(sandbox.escapeHtml('<b>a&b</b>'), '&lt;b&gt;a&amp;b&lt;/b&gt;');

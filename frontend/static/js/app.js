@@ -8,6 +8,13 @@ let refreshIntervals = [];
 let videoRefreshInterval = null;
 let confirmCallback = null;
 
+// ===== Live Cameras (pinned job snapshots) =====
+// Declared here rather than in the homepage section so the job views can read
+// the pin state without depending on homepage render order.
+const DASHBOARD_MAX_JOBS = 3;
+const CAMERA_PIN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14l-1.5-4.5A3 3 0 0 0 14.6 10H9.4a3 3 0 0 0-2.9 2.5L5 17z"/></svg>';
+let _dashboardPinnedJobIds = [];
+
 // =============================================================================
 // Template Variable Definitions (single source of truth for UI hints)
 // =============================================================================
@@ -395,6 +402,32 @@ function escapeHtml(str) {
 function escapeAttr(str) {
     if (str == null) return '';
     return String(str).replace(/&/g, '&amp;').replace(/\\/g, '\\\\').replace(/'/g, '&#39;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Escape a value for a JS string literal embedded in an HTML attribute —
+ * e.g. onclick="doThing('${escapeAttrJs(name)}')".
+ *
+ * Identical to escapeAttr() except for the single quote and control chars.
+ * escapeAttr() emits `&#39;`, which is correct for a plain attribute value but
+ * wrong here: the HTML parser decodes character references before the JS is
+ * ever evaluated, so `&#39;` reaches the script as a bare `'` and terminates the
+ * string literal early (a job named "Bob's Yard" throws a SyntaxError). It has
+ * to be a `\'` JS escape instead — which is also why this can't simply be
+ * folded into escapeAttr(): a literal backslash would corrupt the many call
+ * sites that use it for ordinary attribute values like value="...".
+ */
+function escapeAttrJs(str) {
+    if (str == null) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n');
 }
 
 function detectStreamType(url) {
@@ -908,6 +941,9 @@ async function loadJobs() {
     try {
         const jobs = await apiRequest('/jobs/');
         allJobs = jobs;
+        // Seed the pin state so the toggle buttons know what's pinned even when
+        // the user lands straight on the Jobs view without visiting the homepage
+        _dashboardPinnedJobIds = jobs.filter(j => j.dashboard_enabled).map(j => j.id);
         // Initialize status filter (once)
         const statusWrap = document.getElementById('job-status-filter-wrap');
         if (statusWrap && !statusWrap._statusFilterSelected) {
@@ -1045,6 +1081,7 @@ function renderJobs(jobs) {
                 <div class="job-card-status-row">
                     <span class="job-status ${statusClass}">${statusLabel}</span>
                     ${job.auto_build_enabled ? '<span class="auto-build-badge">Auto-Build</span>' : ''}
+                    ${job.dashboard_enabled ? `<span class="auto-build-badge dashboard-badge">On Dashboard</span>` : ''}
                 </div>
             </div>
             <div class="job-info">
@@ -1078,11 +1115,17 @@ function renderJobs(jobs) {
 }
 
 async function loadJobDetail(jobId) {
+    currentJobId = jobId;
     try {
-        const [job, capturesData] = await Promise.all([
+        const [job, capturesData, dashboard] = await Promise.all([
             apiRequest(`/jobs/${jobId}`),
-            apiRequest('/captures/', { query: { job_id: jobId, page: 1, page_size: 1, sort_order: 'desc' } })
+            apiRequest('/captures/', { query: { job_id: jobId, page: 1, page_size: 1, sort_order: 'desc' } }),
+            apiRequest('/jobs/dashboard')
         ]);
+
+        // Keep the pin toggle's cap check accurate when this view is reached
+        // directly (deep link / reload) without passing through the jobs list
+        _dashboardPinnedJobIds = dashboard.map(j => j.id);
         
         const content = document.getElementById('job-detail-content');
         const title = document.getElementById('job-detail-title');
@@ -1099,6 +1142,7 @@ async function loadJobDetail(jobId) {
                         ${renderJobSourceSection(job)}
                         ${renderJobScheduleSection(job)}
                         ${renderJobAutoBuildSection(job)}
+                        ${renderJobDashboardSection(job)}
                         <div class="form-section">
                             <div class="form-section-title">Tags</div>
                             <div class="form-group" style="margin-bottom: 1rem;">
@@ -1151,6 +1195,7 @@ function renderJobSidebar(job, capturesData) {
             ${retentionHtml}
             ${lastCaptureHtml}
             <div><strong>Storage:</strong> ${formatBytes(job.storage_size)}</div>
+            <div><strong>Snapshot URL:</strong> <a href="/${escapeAttr(job.slug || '')}" target="_blank" rel="noopener" title="Latest snapshot as a static image">/${escapeHtml(job.slug || '—')}</a> <small style="color: var(--text-secondary);">${job.snapshot_public ? '(public)' : '(API key required)'}</small></div>
             <div><strong>Pattern:</strong> <span class="text-xs" style="color: var(--text-secondary);">${escapeHtml(job.naming_pattern || '{job_name}_{count}_{timestamp}')}</span></div>
             <div><strong>Folder:</strong> <span class="text-xs" style="word-break: break-all;">${escapeHtml(job.capture_path)}</span></div>
             <div class="detail-meta-actions">
@@ -1489,11 +1534,91 @@ function renderJobAutoBuildSection(job) {
     `;
 }
 
+function renderJobDashboardSection(job) {
+    return `
+        <div class="form-section">
+            <div class="form-section-title">Dashboard &amp; Sharing</div>
+            <div class="form-group" style="margin-bottom: 1rem;">
+                <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer;">
+                    <input type="checkbox" id="edit_dashboard_enabled" data-job-id="${job.id}" ${job.dashboard_enabled ? 'checked' : ''} style="cursor: pointer; margin-top: 0.15rem;" onchange="updateDashboardFieldHints()">
+                    <span>
+                        <strong>Show on Dashboard</strong>
+                        <small style="display: block; color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">
+                            Pin this camera's latest snapshot to the homepage. Up to 3 jobs can be pinned at once.
+                        </small>
+                    </span>
+                </label>
+                <div id="edit-dashboard-hint" style="margin-top: 0.4rem; margin-left: 1.5rem;"></div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 1rem;">
+                <label style="display: flex; align-items: flex-start; gap: 0.5rem; cursor: pointer;">
+                    <input type="checkbox" id="edit_snapshot_public" ${job.snapshot_public ? 'checked' : ''} style="cursor: pointer; margin-top: 0.15rem;" onchange="updateDashboardFieldHints()">
+                    <span>
+                        <strong>Public Snapshot URL</strong>
+                        <small style="display: block; color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">
+                            Let anyone who can reach this Meteocam server load this snapshot without an API key.
+                        </small>
+                    </span>
+                </label>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 0;">
+                <label style="display: flex; align-items: baseline; gap: 0.5rem;">
+                    Snapshot URL
+                    <small style="color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">(this camera's live image)</small>
+                </label>
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                    <code id="edit-snapshot-url" style="flex: 1; min-width: 220px; word-break: break-all; padding: 0.4rem 0.5rem; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.8rem;">/${escapeHtml(job.slug || '—')}</code>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="copySnapshotUrl()">Copy</button>
+                    <a id="edit-snapshot-url-link" class="btn btn-sm btn-secondary" href="/${escapeAttr(job.slug || '')}" target="_blank" rel="noopener" title="Open the snapshot URL in a new tab">Open</a>
+                </div>
+                <small style="color: var(--text-secondary); display: block; margin-top: 0.35rem;">
+                    Always shows the most recent snapshot. The URL doesn't change, so it keeps working after
+                    a capture or a restart. It is assigned once and does not change if you rename the job.
+                </small>
+            </div>
+        </div>
+    `;
+}
+
+/** Explain the two sharing toggles' consequences inline (no server round-trip). */
+function updateDashboardFieldHints() {
+    const hint = document.getElementById('edit-dashboard-hint');
+    if (!hint) return;
+    const dashboardBox = document.getElementById('edit_dashboard_enabled');
+    const publicBox = document.getElementById('edit_snapshot_public');
+
+    // Count the *other* pinned jobs — this one not being pinned yet is exactly
+    // what the cap is being checked against.
+    const otherPinned = _dashboardPinnedJobIds.filter(id => id !== Number(dashboardBox.dataset.jobId)).length;
+
+    const notes = [];
+    if (dashboardBox.checked && otherPinned >= DASHBOARD_MAX_JOBS) {
+        notes.push(`The dashboard already has ${DASHBOARD_MAX_JOBS} jobs pinned — unpin one before enabling this.`);
+    }
+    if (publicBox.checked) {
+        notes.push('This snapshot will be readable by anyone who can reach this server, with no API key.');
+    }
+    hint.innerHTML = notes.length
+        ? notes.map(n => `<small style="display: block; color: var(--text-secondary); font-size: 0.75rem;">${escapeHtml(n)}</small>`).join('')
+        : '';
+}
+
+function copySnapshotUrl() {
+    const el = document.getElementById('edit-snapshot-url');
+    if (!el) return;
+    navigator.clipboard.writeText(window.location.origin + el.textContent.trim())
+        .then(() => showNotification('Snapshot URL copied to clipboard', 'success'))
+        .catch(() => showNotification('Could not copy to clipboard', 'error'));
+}
+
 function initJobDetailPostRender(job, capturesData) {
     const content = document.getElementById('job-detail-content');
     content.scrollTop = 0;
     initializeEditTimePickers(job);
     initEditJobOverlay(job);
+    updateDashboardFieldHints();
     
     // Populate capture resolution dropdown from persisted source dimensions
     if (job.source_width && job.source_height) {
@@ -1756,7 +1881,9 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_auto_build_fps',
         'edit_auto_build_quality',
         'edit_auto_build_resolution',
-        'edit_retention_days',
+'edit_retention_days',
+        'edit_dashboard_enabled',
+        'edit_snapshot_public',
         'edit-ab-overlay-enabled',
         'edit-ab-overlay-text',
         'edit-ab-overlay-font',
@@ -2046,7 +2173,9 @@ async function saveJobChanges(jobId) {
         auto_build_text_overlay: JSON.stringify(readOverlayConfig('edit-ab')),
         capture_quality: captureQuality,
         capture_resolution: captureResolution,
-        retention_days: retentionDays
+        retention_days: retentionDays,
+        dashboard_enabled: document.getElementById('edit_dashboard_enabled')?.checked || false,
+        snapshot_public: document.getElementById('edit_snapshot_public')?.checked || false
     };
     
     try {
@@ -7394,14 +7523,17 @@ async function viewJobTimelapses(jobId) {
 let _homepagePollInterval = null;
 let _homepageKnownCaptureIds = new Set();
 let _homepageKnownVideoIds = new Set();
+// job_id -> capture_id of the snapshot currently displayed in that camera tile
+let _homepageCameraCaptureIds = new Map();
 
 async function loadHomepage() {
-    const [stats, captures, videos, allVideos, jobs] = await Promise.all([
+    const [stats, captures, videos, allVideos, jobs, dashboard] = await Promise.all([
         apiRequest('/storage/stats'),
         apiRequest('/captures/', { query: { page: 1, page_size: 5, sort_order: 'desc' } }),
         apiRequest('/videos/', { query: { limit: 5 } }),
         apiRequest('/videos/'),
-        apiRequest('/jobs/')
+        apiRequest('/jobs/'),
+        apiRequest('/jobs/dashboard')
     ]);
 
     // Track known IDs for live update detection
@@ -7409,6 +7541,7 @@ async function loadHomepage() {
     _homepageKnownVideoIds = new Set(allVideos.filter(v => v.status === 'completed').map(v => v.id));
 
     renderHomepageStats(stats, captures, allVideos, jobs);
+    renderHomepageDashboard(dashboard);
     renderHomepageSpotlight(captures, allVideos);
     renderHomepageCaptures(captures);
     renderHomepageVideos(videos);
@@ -7435,16 +7568,20 @@ async function pollHomepageUpdates() {
     }
 
     try {
-        const [stats, captures, videos, allVideos, jobs] = await Promise.all([
+        const [stats, captures, videos, allVideos, jobs, dashboard] = await Promise.all([
             apiRequest('/storage/stats'),
             apiRequest('/captures/', { query: { page: 1, page_size: 5, sort_order: 'desc' } }),
             apiRequest('/videos/', { query: { limit: 5 } }),
             apiRequest('/videos/'),
-            apiRequest('/jobs/')
+            apiRequest('/jobs/'),
+            apiRequest('/jobs/dashboard')
         ]);
 
         // Always refresh stats
         renderHomepageStats(stats, captures, allVideos, jobs);
+
+        // Swap in a new snapshot for any pinned job that captured one
+        renderHomepageDashboard(dashboard);
 
         // Check for new captures
         const currentCaptures = captures.captures || [];
@@ -7705,6 +7842,144 @@ function renderHomepageVideos(videos) {
     }
 
     container.innerHTML = completed.map(v => buildVideoCardHtml(v)).join('');
+}
+
+
+// ===== Live Cameras (pinned job snapshots) =====
+
+/**
+ * Build one pinned-camera tile.
+ *
+ * Uses the full-resolution snapshot rather than the 384x216 thumbnail: a tile is
+ * a third of the screen wide, where a thumbnail looks blurry, and this is the
+ * whole point of the section. The capture id is a cache-buster, so the browser
+ * only re-downloads when a genuinely new frame exists — not on every poll — which
+ * keeps the cost proportional to the job's capture interval, not the UI's.
+ */
+function buildDashboardCameraHtml(job, extraClass) {
+    const hasSnapshot = job.capture_id != null;
+    const imgSrc = hasSnapshot ? `${API_BASE}/captures/${job.capture_id}/image?v=${job.capture_id}` : '';
+    return `
+        <div class="homepage-camera-card${extraClass ? ' ' + extraClass : ''}" data-job-id="${job.id}" onclick="navigateTo('/jobs/${job.id}')" title="${escapeAttr(job.name)} — latest snapshot">
+            ${hasSnapshot
+                ? `<img src="${escapeAttr(imgSrc)}" alt="${escapeAttr(job.name)}" loading="lazy" onerror="onDashboardCameraImageError(this)">`
+                : `<div class="homepage-camera-empty">
+                       <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                           <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
+                       </svg>
+                       <p>No snapshot yet</p>
+                   </div>`}
+            <button class="homepage-camera-pin" onclick="event.stopPropagation(); toggleDashboardJob(${job.id}, '${escapeAttrJs(job.name)}')" title="Unpin from dashboard" aria-label="Unpin from dashboard">
+                ${CAMERA_PIN_SVG}
+            </button>
+            ${hasSnapshot ? `<a class="homepage-camera-open" href="/${escapeAttr(job.slug)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open the full-resolution live snapshot at /${escapeAttr(job.slug)}" aria-label="Open live snapshot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            </a>` : ''}
+            <div class="homepage-card-overlay">
+                <div class="homepage-card-title">${escapeHtml(job.name)}</div>
+                <div class="homepage-card-sub">${hasSnapshot ? formatDateTime(job.captured_at) : 'Waiting for first snapshot'}</div>
+            </div>
+        </div>`;
+}
+
+const CAMERA_IMAGE_ERROR_HTML = '<div class="homepage-camera-empty"><p>Snapshot unavailable</p></div>';
+
+/** Replace a failed camera image with a static placeholder, keeping the tile. */
+function onDashboardCameraImageError(img) {
+    const card = img.closest('.homepage-camera-card');
+    if (!card || card.dataset.imageFailed === '1') return;
+    card.dataset.imageFailed = '1';
+    img.remove();
+    card.insertAdjacentHTML('afterbegin', CAMERA_IMAGE_ERROR_HTML);
+}
+
+function renderHomepageDashboard(jobs) {
+    const section = document.getElementById('homepage-dashboard-section');
+    const container = document.getElementById('homepage-dashboard');
+    if (!section || !container) return;
+
+    jobs = jobs || [];
+    _dashboardPinnedJobIds = jobs.map(j => j.id);
+    section.hidden = false;
+
+    if (jobs.length === 0) {
+        // Don't rewrite the prompt on every poll — it would fight with any
+        // hover state and needlessly touch the DOM.
+        if (container.querySelector('.homepage-dashboard-empty')) return;
+        container.innerHTML = `
+            <div class="homepage-dashboard-empty">
+                <p>No cameras pinned yet</p>
+                <span>Pin up to ${DASHBOARD_MAX_JOBS} jobs to see their latest snapshot here, refreshed automatically on every capture.</span>
+                <button class="btn btn-accent btn-sm" onclick="navigateTo('/jobs')">Choose Jobs →</button>
+            </div>`;
+        _homepageCameraCaptureIds = new Map();
+        return;
+    }
+
+    // Re-render everything when the pinned set or its order changed; otherwise
+    // only the tiles whose newest snapshot actually moved, so the DOM isn't
+    // churned on every 10s poll. Comparing the id *sequence* (not just the set)
+    // keeps tile order in step with the server's dashboard_order — unpinning
+    // and re-pinning a job keeps the same ids but changes the order.
+    const currentIds = jobs.map(j => j.id);
+    const renderedIds = [..._homepageCameraCaptureIds.keys()];
+    const orderChanged = currentIds.length !== renderedIds.length
+        || currentIds.some((id, i) => id !== renderedIds[i]);
+
+    if (orderChanged) {
+        container.innerHTML = jobs.map(j => buildDashboardCameraHtml(j)).join('');
+        _homepageCameraCaptureIds = new Map(jobs.map(j => [j.id, j.capture_id]));
+        return;
+    }
+
+    jobs.forEach(job => {
+        const previous = _homepageCameraCaptureIds.get(job.id);
+        _homepageCameraCaptureIds.set(job.id, job.capture_id);
+        if (previous === job.capture_id) return;
+        const card = container.querySelector(`.homepage-camera-card[data-job-id="${job.id}"]`);
+        if (!card) return;
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = buildDashboardCameraHtml(job, 'homepage-camera-refresh');
+        card.replaceWith(wrapper.firstElementChild);
+    });
+}
+
+/**
+ * Pin/unpin a job's live camera tile on the dashboard. The cap is enforced
+ * server-side (409), but check it here too so the button can be disabled
+ * rather than failing after the fact.
+ */
+async function toggleDashboardJob(jobId, jobName) {
+    const isPinned = _dashboardPinnedJobIds.includes(jobId);
+
+    if (!isPinned && _dashboardPinnedJobIds.length >= DASHBOARD_MAX_JOBS) {
+        showNotification(`Dashboard is limited to ${DASHBOARD_MAX_JOBS} jobs — unpin one first`, 'error');
+        return;
+    }
+
+    try {
+        await apiRequest(`/jobs/${jobId}`, { method: 'PATCH', body: { dashboard_enabled: !isPinned } });
+        if (isPinned) {
+            _dashboardPinnedJobIds = _dashboardPinnedJobIds.filter(id => id !== jobId);
+        } else {
+            _dashboardPinnedJobIds.push(jobId);
+        }
+        showNotification(isPinned ? `'${jobName}' unpinned from dashboard` : `'${jobName}' pinned to dashboard`);
+        await refreshDashboardViews();
+    } catch (e) {
+        showNotification(e.message, 'error');
+    }
+}
+
+/** Re-render whichever dashboard surfaces are currently mounted. */
+async function refreshDashboardViews() {
+    if (currentView === 'homepage') {
+        try {
+            renderHomepageDashboard(await apiRequest('/jobs/dashboard'));
+        } catch (e) { /* silent */ }
+    }
+    if (currentView === 'jobs') await loadJobs();
+    if (currentView === 'job-detail' && currentJobId) await loadJobDetail(currentJobId);
 }
 
 

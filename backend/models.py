@@ -66,6 +66,8 @@ class JobCreate(BaseModel):
     capture_quality: str = Field(default="maximum", pattern=r"^(maximum|high|medium|low)$", description="Capture image quality preset")
     capture_resolution: str = Field(default="native", pattern=r"^(native|\d+x\d+)$", description="Capture resolution: 'native' or 'WxH'")
     retention_days: int = Field(default=0, ge=0, le=3650, description="Auto-delete snapshots older than this many days. 0 keeps snapshots forever.")
+    dashboard_enabled: bool = Field(default=False, description="Pin this job's latest snapshot to the dashboard (max 3 jobs)")
+    snapshot_public: bool = Field(default=False, description="Serve this job's /<slug> snapshot URL without requiring an API key")
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     tag_ids: Optional[List[int]] = None
@@ -163,6 +165,8 @@ class JobUpdate(BaseModel):
     capture_quality: Optional[str] = Field(None, pattern=r"^(maximum|high|medium|low)$")
     capture_resolution: Optional[str] = Field(None, pattern=r"^(native|\d+x\d+)$")
     retention_days: Optional[int] = Field(None, ge=0, le=3650)
+    dashboard_enabled: Optional[bool] = Field(None, description="Pin this job's latest snapshot to the dashboard (max 3 jobs)")
+    snapshot_public: Optional[bool] = Field(None, description="Serve this job's /<slug> snapshot URL without requiring an API key")
     tag_ids: Optional[List[int]] = None
 
     @field_validator('url')
@@ -228,6 +232,10 @@ class JobResponse(BaseModel):
     capture_quality: str = "maximum"
     capture_resolution: str = "native"
     retention_days: int = 0
+    dashboard_enabled: int = 0  # SQLite returns as int
+    dashboard_order: int = 0
+    snapshot_public: int = 0
+    slug: str = ""
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     last_auto_build_at: Optional[str] = None
@@ -239,6 +247,20 @@ class JobResponse(BaseModel):
     tags: List[TagBrief] = []
     created_at: str
     updated_at: str
+
+
+class DashboardJobResponse(BaseModel):
+    """A job pinned to the dashboard, with the identity of its latest snapshot.
+
+    Only the newest capture's id/timestamp are included — that's all the
+    dashboard needs to decide whether to swap in a freshly-fetched image.
+    """
+    id: int
+    name: str
+    slug: str
+    status: str
+    capture_id: Optional[int] = None
+    captured_at: Optional[str] = None
 
 
 class CaptureResponse(BaseModel):

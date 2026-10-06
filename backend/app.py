@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 from contextlib import asynccontextmanager
+from typing import Optional
 import uvicorn
 import logging
 import sys
@@ -15,7 +16,7 @@ import os
 from .database import init_db
 from .routers import jobs, captures, videos, settings, storage, tags, devices
 from .services.capture_scheduler import CaptureScheduler
-from .auth import verify_api_key
+from .auth import verify_api_key, api_key_header, api_key_query
 from . import config
 
 
@@ -172,13 +173,22 @@ app.include_router(event_router.router, prefix="/api", tags=["events"], dependen
 app.mount("/static", StaticFiles(directory="frontend/static"), name="static")
 
 
+def read_index_html() -> str:
+    """Read the SPA shell with the version cache-buster substituted in."""
+    with open("frontend/index.html") as f:
+        return f.read().replace("__APP_VERSION__", app.version)
+
+
+def _index_response():
+    """Serve the SPA shell (HTML)."""
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(read_index_html())
+
+
 @app.get("/")
 async def read_root():
     """Serve the main frontend page with version-based cache busting"""
-    from fastapi.responses import HTMLResponse
-    with open("frontend/index.html") as f:
-        html = f.read().replace("__APP_VERSION__", app.version)
-    return HTMLResponse(html)
+    return _index_response()
 
 
 @app.get("/health")
@@ -201,13 +211,104 @@ async def service_worker():
     return FileResponse("frontend/sw.js", media_type="application/javascript")
 
 
+@app.get("/{slug}")
+async def job_latest_snapshot(
+    slug: str,
+    request: Request,
+    api_key_header: Optional[str] = Depends(api_key_header),
+    api_key_query: Optional[str] = Depends(api_key_query),
+):
+    """
+    Serve a job's latest snapshot as a plain JPEG at /<job-slug>.
+
+    This is the embeddable "live camera" URL: point an <img> tag at it and it
+    shows the most recent snapshot, updating on its own every time the job
+    captures a new one — the path stays the same, only the bytes behind it
+    change.
+
+    Access is per job. By default the URL is protected exactly like the rest of
+    the API (add `?api_key=...` when embedding it from another page, since a
+    plain <img> tag can't send a header). A job can opt out of that requirement
+    with its "Public Snapshot URL" setting, which is what makes the URL usable
+    as a bare embed on a site that isn't the Meteocam host.
+
+    Registered above the SPA catch-all so it takes precedence. Any path that
+    isn't a job slug falls through to the SPA shell, which keeps every
+    existing client-side route (and any unknown one) working unchanged.
+
+    Auth is applied by hand rather than via `dependencies=[...]` on purpose:
+    a decorator-level dependency would run before the fallthrough below and
+    turn every SPA route and unknown path into a 401, since the app shell is
+    not an authenticated resource.
+    """
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+    from .database import get_db
+    from .helpers.db_helpers import fetch_one
+    from .helpers.file_helpers import resolve_capture_path, validate_path_within
+    from .helpers.slug_helpers import RESERVED_SLUGS
+    from .services.import_service import get_captures_path
+
+    normalized = slug.lower()
+    if normalized in RESERVED_SLUGS:
+        return _index_response()
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        job = fetch_one(
+            cursor,
+            "SELECT id, name, snapshot_public FROM jobs WHERE slug = ?",
+            (normalized,),
+        )
+        if not job:
+            # Not a job — hand back to the SPA rather than 404ing, so unknown
+            # paths keep behaving exactly as they did before this route existed.
+            return _index_response()
+
+        capture = fetch_one(
+            cursor,
+            "SELECT file_path FROM captures WHERE job_id = ? ORDER BY captured_at DESC, id DESC LIMIT 1",
+            (job["id"],),
+        )
+
+    if not job["snapshot_public"]:
+        await verify_api_key(request, api_key_header, api_key_query)
+
+    if not capture:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No snapshot captured yet for job '{job['name']}'",
+        )
+
+    file_path = resolve_capture_path(capture["file_path"])
+    try:
+        file_path = validate_path_within(file_path, get_captures_path())
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Snapshot not found") from None
+
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Snapshot not found on disk")
+    if not os.access(file_path, os.R_OK):
+        raise HTTPException(status_code=403, detail="No read permission for snapshot file")
+
+    # no-cache rather than a long max-age: this URL is only useful if it tracks
+    # the newest snapshot, so a cached frame must never be reused blindly.
+    return FileResponse(
+        file_path,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-cache",
+            # Lets the service worker recognise these frames as volatile and
+            # leave them out of the cache entirely.
+            "X-Meteocam-Live-Snapshot": normalized,
+        },
+    )
+
+
 @app.get("/{path:path}")
 async def frontend_catchall(path: str):
     """Catch-all route for frontend SPA paths (e.g., /jobs/42, /timelapses/5)."""
-    from fastapi.responses import HTMLResponse
-    with open("frontend/index.html") as f:
-        html = f.read().replace("__APP_VERSION__", app.version)
-    return HTMLResponse(html)
+    return _index_response()
 
 
 if __name__ == "__main__":

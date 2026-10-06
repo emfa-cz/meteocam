@@ -1031,6 +1031,12 @@ def execute_image_import(
         # Store relative capture_path
         rel_job_dir = f"{job_id}_{job_name}"
         cursor.execute("UPDATE jobs SET capture_path = ? WHERE id = ?", (rel_job_dir, job_id))
+
+        # Assign the slug that publishes this job's latest snapshot at /<slug>
+        from ..helpers.slug_helpers import make_job_slug
+        cursor.execute(
+            "UPDATE jobs SET slug = ? WHERE id = ?", (make_job_slug(cursor, job_name, job_id), job_id)
+        )
         
         # Move files into hierarchical structure
         moved_count = 0

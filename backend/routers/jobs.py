@@ -9,7 +9,10 @@ import re
 import json
 import logging
 import time
-from ..models import JobCreate, JobUpdate, JobResponse, TestUrlRequest, TestUrlResponse, DurationEstimate, MaintenanceResult, MaintenanceCleanup, MaintenanceImport
+from ..models import (
+    JobCreate, JobUpdate, JobResponse, DashboardJobResponse, TestUrlRequest, TestUrlResponse,
+    DurationEstimate, MaintenanceResult, MaintenanceCleanup, MaintenanceImport,
+)
 from ..database import get_db, dict_from_row
 from ..services.url_tester import test_stream_url
 from ..services.duration_calculator import calculate_duration
@@ -29,10 +32,82 @@ from ..helpers.file_helpers import (
     validate_writable_directory, resolve_capture_path,
     sanitize_directory_name, validate_path_within,
 )
+from ..helpers.slug_helpers import make_job_slug
 from ..helpers.url_helpers import redact_url_credentials
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# Maximum number of jobs whose latest snapshot can be pinned to the dashboard
+MAX_DASHBOARD_JOBS = 3
+
+_DASHBOARD_FULL_DETAIL = (
+    f"Dashboard is limited to {MAX_DASHBOARD_JOBS} jobs. "
+    "Unpin a job before pinning another."
+)
+
+
+def _dashboard_job_count(cursor, exclude_job_id: int | None = None) -> int:
+    """Count jobs currently pinned to the dashboard, optionally ignoring one."""
+    if exclude_job_id is None:
+        row = cursor.execute(
+            "SELECT COUNT(*) AS cnt FROM jobs WHERE dashboard_enabled = 1"
+        ).fetchone()
+    else:
+        row = cursor.execute(
+            "SELECT COUNT(*) AS cnt FROM jobs WHERE dashboard_enabled = 1 AND id != ?",
+            (exclude_job_id,)
+        ).fetchone()
+    return row["cnt"]
+
+
+def _ensure_dashboard_slot_available(cursor, exclude_job_id: int | None = None) -> None:
+    """Raise 409 when the dashboard is full."""
+    if _dashboard_job_count(cursor, exclude_job_id=exclude_job_id) >= MAX_DASHBOARD_JOBS:
+        raise HTTPException(status_code=409, detail=_DASHBOARD_FULL_DETAIL)
+
+
+def _set_dashboard_enabled(cursor, job_id: int, enabled: bool) -> None:
+    """Enable or disable a job's dashboard pin, enforcing the max-3 cap.
+
+    Assigns dashboard_order on enable (appending after existing pins) and
+    renumbers the remaining pins on disable so the sequence stays gap-free.
+    Idempotent — setting the flag to the value it already has is a no-op, so
+    a redundant call doesn't bump `updated_at` or renumber the other pins.
+    """
+    existing = cursor.execute(
+        "SELECT dashboard_enabled FROM jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    if bool(existing and existing["dashboard_enabled"]) == bool(enabled):
+        return
+
+    if not enabled:
+        cursor.execute(
+            "UPDATE jobs SET dashboard_enabled = 0, dashboard_order = 0, updated_at = ? WHERE id = ?",
+            (to_iso(get_now()), job_id)
+        )
+        # Renumber in Python rather than SQL: the predicate reads
+        # dashboard_order while the statement is rewriting that same column,
+        # so a SQL-side renumber would depend on the order SQLite happens to
+        # visit rows in.
+        pinned = cursor.execute(
+            "SELECT id FROM jobs WHERE dashboard_enabled = 1 ORDER BY dashboard_order ASC, id ASC"
+        ).fetchall()
+        for index, pinned_row in enumerate(pinned):
+            cursor.execute(
+                "UPDATE jobs SET dashboard_order = ? WHERE id = ?", (index, pinned_row["id"])
+            )
+        return
+
+    _ensure_dashboard_slot_available(cursor, exclude_job_id=job_id)
+
+    next_order = cursor.execute(
+        "SELECT COALESCE(MAX(dashboard_order), -1) + 1 AS next_order FROM jobs WHERE dashboard_enabled = 1"
+    ).fetchone()["next_order"]
+    cursor.execute(
+        "UPDATE jobs SET dashboard_enabled = 1, dashboard_order = ?, updated_at = ? WHERE id = ?",
+        (next_order, to_iso(get_now()), job_id)
+    )
 
 
 def enrich_job_with_next_capture(job_dict: dict) -> dict:
@@ -64,6 +139,11 @@ async def create_job(job: JobCreate):
         
         # Validate captures path exists and is writable
         validate_writable_directory(captures_base, "Capture path")
+        
+        # Check the dashboard cap before any writes — a 409 here would roll the
+        # insert back but leave the job's capture directory behind on disk.
+        if job.dashboard_enabled:
+            _ensure_dashboard_slot_available(cursor)
         
         now = get_now()
         now_str = to_iso(now)
@@ -141,6 +221,15 @@ async def create_job(job: JobCreate):
         # Store the relative directory name
         cursor.execute("UPDATE jobs SET capture_path = ? WHERE id = ?",
                        (rel_job_dir, job_id))
+        
+        # Publish the latest snapshot at /<slug> — unique across jobs and
+        # never colliding with the app's own root routes
+        slug = make_job_slug(cursor, job.name, job_id)
+        cursor.execute("UPDATE jobs SET slug = ? WHERE id = ?", (slug, job_id))
+        
+        # Optional dashboard pin (capped at MAX_DASHBOARD_JOBS)
+        if job.dashboard_enabled:
+            _set_dashboard_enabled(cursor, job_id, True)
         
         add_event(f"Job '{job.name}' created", "job", {"job_id": job_id})
         
@@ -235,6 +324,34 @@ async def list_jobs(
         return jobs
 
 
+@router.get("/dashboard", response_model=List[DashboardJobResponse])
+async def list_dashboard_jobs():
+    """
+    List the jobs pinned to the dashboard (at most MAX_DASHBOARD_JOBS), each
+    with its latest snapshot. The homepage polls this to keep the pinned
+    camera tiles current, so it's deliberately a small, purpose-built
+    payload rather than the full job list.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT j.id, j.name, j.slug, j.status,
+                   c.id AS capture_id, c.captured_at
+            FROM jobs j
+            LEFT JOIN captures c ON c.id = (
+                SELECT c2.id FROM captures c2
+                WHERE c2.job_id = j.id
+                ORDER BY c2.captured_at DESC, c2.id DESC
+                LIMIT 1
+            )
+            WHERE j.dashboard_enabled = 1
+            ORDER BY j.dashboard_order ASC, j.id ASC
+            LIMIT ?
+        """, (MAX_DASHBOARD_JOBS,))
+
+        return [DashboardJobResponse(**dict_from_row(row)) for row in cursor.fetchall()]
+
+
 @router.get("/{job_id}", response_model=JobResponse)
 async def get_job(job_id: int):
     """Get a specific job by ID"""
@@ -270,6 +387,13 @@ async def update_job(job_id: int, job_update: JobUpdate):
         # Check if job exists and get current job data
         current_job = get_or_404(cursor, "SELECT * FROM jobs WHERE id = ?", (job_id,), "Job not found")
         
+        # Fail fast on the dashboard cap, before anything else in this request is
+        # applied. The 409 would roll back the DB transaction anyway, but
+        # add_event() writes outside it — checking here means a rejected pin can
+        # never leave an event describing a change that didn't happen.
+        if job_update.dashboard_enabled:
+            _ensure_dashboard_slot_available(cursor, exclude_job_id=job_id)
+        
         # Build update query dynamically
         updates = []
         values = []
@@ -277,6 +401,9 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.name is not None:
             updates.append("name = ?")
             values.append(job_update.name)
+            # Note: the slug is deliberately NOT regenerated here. It's a
+            # published, embeddable URL — regenerating it on rename would
+            # silently break every <img> tag already pointing at it.
         
         if job_update.url is not None:
             updates.append("url = ?")
@@ -385,6 +512,23 @@ async def update_job(job_id: int, job_update: JobUpdate):
                 f"Job {job_id}: retention set to {job_update.retention_days or 'unlimited'} day(s)"
             )
         
+        # Opting a job's snapshot URL into public access is a deliberate,
+        # security-relevant choice, so it's logged as an event too.
+        if job_update.snapshot_public is not None:
+            updates.append("snapshot_public = ?")
+            values.append(1 if job_update.snapshot_public else 0)
+            if job_update.snapshot_public != bool(current_job.get('snapshot_public')):
+                if job_update.snapshot_public:
+                    add_event(
+                        f"Snapshot URL for '{current_job['name']}' is now public",
+                        "job", {"job_id": job_id},
+                    )
+                else:
+                    add_event(
+                        f"Snapshot URL for '{current_job['name']}' now requires authentication",
+                        "job", {"job_id": job_id},
+                    )
+        
         # Track manual status changes
         manual_status_change = False
         if job_update.status is not None:
@@ -424,7 +568,7 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.end_datetime is not None:
             schedule_changed = True
         
-        if not updates and job_update.tag_ids is None:
+        if not updates and job_update.tag_ids is None and job_update.dashboard_enabled is None:
             raise HTTPException(status_code=400, detail="No updates provided")
         
         if updates:
@@ -434,6 +578,11 @@ async def update_job(job_id: int, job_update: JobUpdate):
             
             query = f"UPDATE jobs SET {', '.join(updates)} WHERE id = ?"
             cursor.execute(query, values)
+        
+        # Dashboard pin/unpin — handled outside the bulk UPDATE because it
+        # needs its own order bookkeeping. The cap was already enforced above.
+        if job_update.dashboard_enabled is not None:
+            _set_dashboard_enabled(cursor, job_id, job_update.dashboard_enabled)
         
         # Reload job with updates
         cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
