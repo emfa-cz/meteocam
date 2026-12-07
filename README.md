@@ -3,19 +3,26 @@
 </p>
 
 <h1 align="center">Meteocam</h1>
-<p align="center"><em>Self-hosted timelapse capture &amp; management</em></p>
+<p align="center"><em>Self-hosted weather webcam timelapses</em></p>
 
-Meteocam automates timelapse projects from end to end: it captures images from
-your cameras and image sources on a schedule, keeps every snapshot organized,
-and renders them into timelapse videos — unattended, for hours or for years.
-It runs as a single Docker container with a built-in web interface. No cloud
-services, no accounts, no telemetry: everything stays on your hardware.
+Meteocam is built primarily for **weather webcams**: point a camera at the
+sky, have it capture on a schedule, and it turns the snapshots into timelapse
+videos of weather rolling in — unattended, for hours or for years. It runs as
+a single Docker container with a built-in web interface. No cloud services, no
+accounts, no telemetry: everything stays on your hardware.
+
+Nothing here is weather-specific, though: any camera or image source works the
+same way, so the very same setup handles a garden, a 3D printer or a
+construction site just as well.
 
 Typical uses:
 
+- A **weather cam** pointed at the sky, capturing every few minutes to show
+  clouds, storms and passing fronts
+- **Weather radar** images pulled from an HTTP endpoint and compiled into storm
+  progression videos
 - One photo a day from a security camera to watch a year of seasons change
 - A USB webcam on a Raspberry Pi capturing a garden from seed to harvest
-- Hourly weather radar images compiled into storm progression videos
 - A 3D-print timelapse captured automatically while the printer runs
 - Importing photos you already shot and turning them into a timelapse
 
