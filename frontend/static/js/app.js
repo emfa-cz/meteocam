@@ -79,7 +79,7 @@ function validateNamingPattern(pattern) {
 // =============================================================================
 
 const THEME_PRESETS = {
-    cosmic:  { name: 'Cosmic',  colors: ['#56b8d6', '#a78bfa', '#e8457e'] },
+    cosmic:  { name: 'Cosmic',  colors: ['#6d9eff', '#a99cf5', '#e58aa1'] },
     ocean:   { name: 'Ocean',   colors: ['#38bdf8', '#818cf8', '#a78bfa'] },
     forest:  { name: 'Forest',  colors: ['#4ade80', '#a3e635', '#f59e0b'] },
     sunset:  { name: 'Sunset',  colors: ['#fb923c', '#f472b6', '#c084fc'] },
@@ -6065,15 +6065,15 @@ function getChartColors() {
     const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
     return {
         purple: style.getPropertyValue('--purple-mid').trim() || '#8b5cf6',
-        blue: '#3b82f6',
-        green: '#22c55e',
-        amber: '#f59e0b',
-        rose: '#f43f5e',
-        cyan: '#06b6d4',
-        indigo: '#6366f1',
-        pink: '#ec4899',
-        teal: '#14b8a6',
-        orange: '#f97316',
+        blue: '#4f8fe8',
+        green: '#57bd8c',
+        amber: '#d7a24a',
+        rose: '#e07a90',
+        cyan: '#5aa9c8',
+        indigo: '#7d8ce8',
+        pink: '#c98bdb',
+        teal: '#4fb8a4',
+        orange: '#d88f6a',
         textPrimary: style.getPropertyValue('--text-primary').trim() || '#fff',
         textSecondary: style.getPropertyValue('--text-secondary').trim() || '#9ca3af',
         border: style.getPropertyValue('--border-color').trim() || '#374151',
@@ -6083,9 +6083,9 @@ function getChartColors() {
 }
 
 const JOB_CHART_PALETTE = [
-    '#8b5cf6', '#3b82f6', '#22c55e', '#f59e0b', '#f43f5e',
-    '#06b6d4', '#6366f1', '#ec4899', '#14b8a6', '#f97316',
-    '#a78bfa', '#60a5fa', '#4ade80', '#fbbf24', '#fb7185'
+    '#6d9eff', '#5aa9e6', '#4fbfa8', '#7bc47f', '#d7a24a',
+    '#e58aa1', '#a99cf5', '#c98bdb', '#e0b04f', '#8aa1b8',
+    '#84c7e8', '#63b3a0', '#b3c46a', '#d88f6a', '#b6a4e8'
 ];
 
 function destroyStorageCharts() {

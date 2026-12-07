@@ -4,8 +4,8 @@
   "description": "Self-hosted timelapse capture management",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#080510",
-  "theme_color": "#080510",
+  "background_color": "#0d1015",
+  "theme_color": "#0d1015",
   "icons": [
     {
       "src": "/static/img/icon-192.png",
