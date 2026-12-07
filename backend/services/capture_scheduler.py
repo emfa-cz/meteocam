@@ -13,6 +13,7 @@ from ..database import get_db, dict_from_row
 from ..utils import get_now, to_iso, parse_iso
 from .image_capture import capture_image
 from .job_state import calculate_job_state, should_execute_capture
+from .disk_guard import disk_is_low
 from .notifications import send_event
 from .auto_builder import check_auto_builds, reset_stuck_auto_builds
 from .retention import check_retention
@@ -33,6 +34,7 @@ class CaptureScheduler:
         self.executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="capture-worker")  # Parallel capture execution
         self._lock = threading.Lock()  # Lock for thread-safe operations on shared data
         self.stale_notified: set = set()  # job_ids already alerted as stale (cleared on a fresh capture)
+        self.disk_low_notified = False  # storage-guard alert fired for the current low-space episode
     
     def is_capture_in_progress(self, job_id: int) -> bool:
         """Check if a capture is currently in progress for a given job"""
@@ -206,9 +208,28 @@ class CaptureScheduler:
         for job in jobs:
             self._update_job_status(job, now)
         
+        # Storage guard: pause capturing and auto-builds while the captures
+        # volume is below the configured free-space minimum. The retention and
+        # quota cleanups further down still run — they free space.
+        storage_low = disk_is_low()
+        if storage_low and not self.disk_low_notified:
+            self.disk_low_notified = True
+            from .disk_guard import free_bytes
+            from .import_service import get_captures_path
+            free_gb = (free_bytes(get_captures_path()) or 0) / (1024 ** 3)
+            logger.warning(f"Storage space low ({free_gb:.1f} GB free) — capture paused")
+            send_event('storage_low', 'Meteocam', 0, error_message=f"{free_gb:.1f} GB free")
+            add_event(f"Storage space low ({free_gb:.1f} GB free) — capture paused", "system", {})
+        elif not storage_low and self.disk_low_notified:
+            self.disk_low_notified = False
+            logger.info("Storage space recovered — capture resumed")
+            add_event("Storage space recovered — capture resumed", "system", {})
+
         # PHASE 2: Collect jobs ready for capture
         jobs_to_capture = []
         for job in jobs:
+            if storage_low:
+                break
             # Skip if not active after update
             if job['status'] != 'active':
                 continue
@@ -247,16 +268,53 @@ class CaptureScheduler:
             logger.error(f"Error checking stale captures: {e}", exc_info=True)
         
         # PHASE 4: Check auto-builds (runs in its own daemon threads)
-        try:
-            check_auto_builds()
-        except Exception as e:
-            logger.error(f"Error checking auto-builds: {e}", exc_info=True)
+        if not storage_low:
+            try:
+                check_auto_builds()
+            except Exception as e:
+                logger.error(f"Error checking auto-builds: {e}", exc_info=True)
 
         # PHASE 5: Apply snapshot retention (throttled to once per day internally)
         try:
             check_retention()
         except Exception as e:
             logger.error(f"Error applying snapshot retention: {e}", exc_info=True)
+
+        # PHASE 6: Per-job storage quotas (trim oldest snapshots when over);
+        # always runs — this is what makes room when the disk is nearly full
+        try:
+            self._enforce_quotas(now)
+        except Exception as e:
+            logger.error(f"Error enforcing storage quotas: {e}", exc_info=True)
+
+    def _enforce_quotas(self, now: datetime) -> None:
+        """Delete oldest snapshots from jobs that exceed their storage quota."""
+        from .retention import purge_job_to_quota
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM jobs WHERE COALESCE(storage_quota_mb, 0) > 0")
+            jobs = [dict_from_row(row) for row in cursor.fetchall()]
+
+        for job in jobs:
+            quota_bytes = (job.get('storage_quota_mb') or 0) * 1024 * 1024
+            if (job.get('storage_size') or 0) <= quota_bytes:
+                continue
+            try:
+                result = purge_job_to_quota(job, now)
+            except Exception as e:
+                logger.error(f"Quota purge failed for job {job.get('id')}: {e}", exc_info=True)
+                continue
+            if result['deleted']:
+                send_event('quota_cleanup', job['name'], job['id'],
+                           detail=f"{result['deleted']} snapshot(s)")
+                add_event(
+                    f"Storage quota: deleted {result['deleted']} snapshot(s) "
+                    f"from '{job['name']}'",
+                    "job",
+                    {"job_id": job['id'], "deleted": result['deleted'],
+                     "storage_quota_mb": job.get('storage_quota_mb')},
+                )
     
     def _check_stale_captures(self, now: datetime) -> None:
         """Notify once when an active job stops producing snapshots.

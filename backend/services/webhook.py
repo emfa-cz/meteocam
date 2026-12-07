@@ -91,6 +91,15 @@ def build_event_message(event: str, job_name: str, failure_count: int = 0,
     elif event == 'retention_cleanup':
         title = f"Retention Cleanup: {job_name}"
         message = f"Expired snapshots older than the retention window were deleted from {job_name}."
+    elif event == 'storage_low':
+        title = "Storage Space Low"
+        message = (
+            f"Free disk space is below the configured minimum "
+            f"({detail or error_message or 'unknown'}). Capturing is paused until space is freed."
+        )
+    elif event == 'quota_cleanup':
+        title = f"Storage Quota: {job_name}"
+        message = f"Oldest snapshots were deleted from {job_name} to stay under its storage quota ({detail})."
     else:
         title = f"Meteocam: {job_name}"
         message = f"Event '{event}' for {job_name}."

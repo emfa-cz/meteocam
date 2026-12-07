@@ -2,9 +2,12 @@
 Settings API endpoints
 """
 import asyncio
+import os
 import re
-from fastapi import APIRouter, HTTPException, Request, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from typing import List
 from urllib.parse import urlparse
 import logging
@@ -382,11 +385,86 @@ async def upload_watermark(file: UploadFile = File(...)):
 @router.get("/watermark/{filename}")
 async def get_watermark(filename: str):
     """Serve an uploaded watermark image (overlay editor preview)."""
-    from fastapi.responses import FileResponse
     if not _WATERMARK_NAME_RE.match(filename):
         raise HTTPException(status_code=404, detail="Not found")
     path = WATERMARK_DIR / filename
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(path, media_type="image/png")
+
+
+# ---------------------------------------------------------------------------
+# Storage guard (minimum free disk space) and backup/restore
+# ---------------------------------------------------------------------------
+
+class StorageGuardSettings(BaseModel):
+    min_free_gb: float = 0.0
+
+
+@router.get("/storage-guard", response_model=StorageGuardSettings)
+async def get_storage_guard():
+    """Minimum free disk space before capturing is paused (0 = disabled)."""
+    from ..services.disk_guard import get_min_free_gb
+    return StorageGuardSettings(min_free_gb=get_min_free_gb())
+
+
+@router.put("/storage-guard", response_model=StorageGuardSettings)
+async def update_storage_guard(settings: StorageGuardSettings):
+    if settings.min_free_gb < 0:
+        raise HTTPException(status_code=400, detail="Minimum free space cannot be negative")
+    from ..services.disk_guard import set_min_free_gb
+    set_min_free_gb(float(settings.min_free_gb))
+    logger.info(f"Storage guard set to {settings.min_free_gb:.1f} GB minimum free space")
+    return settings
+
+
+@router.get("/backup")
+async def download_backup(background_tasks: BackgroundTasks):
+    """Stream a backup ZIP (database + uploaded watermarks + manifest)."""
+    from ..services.backup import build_backup_zip
+    import shutil
+
+    zip_path, tmp_dir = await asyncio.to_thread(build_backup_zip)
+    return FileResponse(
+        zip_path,
+        filename=os.path.basename(zip_path),
+        media_type="application/zip",
+        background=BackgroundTask(shutil.rmtree, tmp_dir, ignore_errors=True),
+    )
+
+
+@router.post("/restore")
+async def restore_backup(file: UploadFile = File(...)):
+    """Restore the database (and watermarks) from a backup ZIP."""
+    import tempfile
+    from ..services.backup import restore_from_zip
+
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="A backup ZIP file is required")
+    data = await file.read()
+    if len(data) > 2 * 1024 ** 3:
+        raise HTTPException(status_code=413, detail="Backup file is too large (2 GB max)")
+
+    fd, tmp_path = tempfile.mkstemp(prefix="meteocam_restore_upload_", suffix=".zip")
+    os.close(fd)
+    try:
+        with open(tmp_path, "wb") as handle:
+            handle.write(data)
+        result = await asyncio.to_thread(restore_from_zip, tmp_path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Restore failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Restore failed")
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+    return {
+        **result,
+        "message": "Backup restored. Restart the app to apply it everywhere; "
+                   "all sessions were replaced by the backup's.",
+    }
 

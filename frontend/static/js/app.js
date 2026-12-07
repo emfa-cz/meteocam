@@ -1792,6 +1792,16 @@ function renderJobAutoBuildSection(job) {
                 </small>
                 <div id="edit-retention-status" style="margin-top: 0.5rem;"></div>
             </div>
+            <div class="form-group" style="margin-bottom:0;">
+                <label style="display:flex; align-items:baseline; gap:0.5rem;">
+                    Storage Quota
+                    <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(MB; 0 = unlimited)</small>
+                </label>
+                <input type="number" id="edit_storage_quota_mb" class="form-control" min="0" max="10000000" value="${job.storage_quota_mb || 0}" style="width: 120px;">
+                <small style="color: var(--text-secondary); display: block; margin-top: 0.35rem;">
+                    When the job exceeds this size, the oldest snapshots are trimmed automatically. Favourites are never deleted.
+                </small>
+            </div>
         </div>
     `;
 }
@@ -2003,7 +2013,8 @@ async function createJob(event) {
         auto_build_target_seconds: { parse: 'int' },
         daylight_only: { parse: 'bool' },
         stale_alert_minutes: { parse: 'int' },
-        retention_days: { parse: 'int' }
+        retention_days: { parse: 'int' },
+        storage_quota_mb: { parse: 'int' }
     });
     
     // Validate framerate
@@ -2107,6 +2118,7 @@ async function createJob(event) {
         capture_quality: values.capture_quality || 'maximum',
         capture_resolution: values.capture_resolution || 'native',
         retention_days: values.retention_days || 0,
+        storage_quota_mb: values.storage_quota_mb || 0,
         source_width: _nativeDimensions['capture_resolution']?.w || null,
         source_height: _nativeDimensions['capture_resolution']?.h || null,
         tag_ids: getSelectedTagIds('create-job-tags')
@@ -2171,6 +2183,7 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_latitude',
         'edit_longitude',
         'edit_retention_days',
+        'edit_storage_quota_mb',
         'edit_dashboard_enabled',
         'edit_snapshot_public',
         'edit-ab-overlay-enabled',
@@ -2403,6 +2416,7 @@ async function saveJobChanges(jobId) {
     const captureQuality = document.getElementById('edit_capture_quality').value;
     const captureResolution = document.getElementById('edit_capture_resolution').value;
     const retentionDays = Math.max(0, parseInt(document.getElementById('edit_retention_days').value) || 0);
+    const storageQuotaMb = Math.max(0, parseInt(document.getElementById('edit_storage_quota_mb')?.value) || 0);
     
     // Validate required fields
     if (!url) {
@@ -2481,6 +2495,7 @@ async function saveJobChanges(jobId) {
         capture_quality: captureQuality,
         capture_resolution: captureResolution,
         retention_days: retentionDays,
+        storage_quota_mb: storageQuotaMb,
         dashboard_enabled: document.getElementById('edit_dashboard_enabled')?.checked || false,
         snapshot_public: document.getElementById('edit_snapshot_public')?.checked || false
     };
@@ -5532,6 +5547,7 @@ async function duplicateJob(jobId) {
         
         // Copy snapshot retention
         document.getElementById('retention_days').value = job.retention_days || 0;
+        document.getElementById('storage_quota_mb').value = job.storage_quota_mb || 0;
         
         // Pre-select tags from source job
         renderTagPicker('create-job-tags', (job.tags || []).map(t => t.id));
@@ -6739,6 +6755,13 @@ async function loadSettings() {
     loadWebhookSettings();
     // Load ntfy notification settings
     loadNtfySettings();
+    // Storage guard + backup/restore
+    loadStorageGuard();
+    const restoreInput = document.getElementById('restore-backup-file');
+    if (restoreInput && !restoreInput._wired) {
+        restoreInput._wired = true;
+        restoreInput.addEventListener('change', () => restoreBackupFile(restoreInput));
+    }
     loadTagManager();
     loadNamingPattern();
     
@@ -7073,6 +7096,72 @@ async function testNtfy() {
         console.error('ntfy test failed:', error);
         showNotification('ntfy test failed', 'error');
     }
+}
+
+// =============================================================================
+// Storage guard & backup/restore (Settings page)
+// =============================================================================
+
+let storageGuardSnapshot = null;
+
+function markStorageGuardDirty() {
+    const el = document.getElementById('storage-min-free');
+    const btn = document.getElementById('storage-guard-save-btn');
+    if (!el || !btn) return;
+    btn.disabled = storageGuardSnapshot !== null && (parseFloat(el.value || '0') || 0) === storageGuardSnapshot;
+}
+
+async function loadStorageGuard() {
+    try {
+        const data = await apiRequest('/settings/storage-guard');
+        const el = document.getElementById('storage-min-free');
+        if (el) el.value = data.min_free_gb ?? 0;
+        storageGuardSnapshot = data.min_free_gb ?? 0;
+        const btn = document.getElementById('storage-guard-save-btn');
+        if (btn) btn.disabled = true;
+    } catch (error) {
+        console.error('Failed to load storage guard:', error);
+    }
+}
+
+async function saveStorageGuard() {
+    const el = document.getElementById('storage-min-free');
+    const value = Math.max(0, parseFloat(el?.value || '0') || 0);
+    try {
+        await apiRequest('/settings/storage-guard', { method: 'PUT', body: { min_free_gb: value } });
+        storageGuardSnapshot = value;
+        const btn = document.getElementById('storage-guard-save-btn');
+        if (btn) btn.disabled = true;
+        showNotification('Storage guard saved', 'success');
+    } catch (error) {
+        showNotification('Failed to save storage guard', 'error');
+    }
+}
+
+function downloadBackup() {
+    window.location.href = `${API_BASE}/settings/backup`;
+}
+
+async function restoreBackupFile(input) {
+    const file = input?.files?.[0];
+    if (!file) return;
+    input.value = '';
+    confirmAction(
+        'Restoring replaces the whole database (jobs, capture metadata, settings) with the backup. Continue?',
+        async () => {
+            const formData = new FormData();
+            formData.append('file', file);
+            try {
+                const res = await fetch(`${API_BASE}/settings/restore`, { method: 'POST', body: formData });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || 'Restore failed');
+                showNotification(data.message || 'Backup restored — reloading…', 'success');
+                setTimeout(() => window.location.reload(), 2000);
+            } catch (error) {
+                showNotification(error.message || 'Restore failed', 'error');
+            }
+        }
+    );
 }
 
 // =============================================================================

@@ -111,6 +111,11 @@ Typical uses:
 - Import/export jobs as archives (ZIP, TAR, GZ, RAR, 7Z) with full metadata
   preservation
 - Storage dashboard with per-job usage breakdowns and an event log
+- **Storage guard**: pause capturing when free disk space drops below a
+  threshold, plus per-job **storage quotas** (MB) that trim the oldest
+  snapshots automatically when a job outgrows its limit
+- **Backup & restore** of the database and uploaded watermarks straight from
+  the Settings page
 - Notifications via **webhook** (Home Assistant-compatible payloads) and
   **ntfy** (ntfy.sh or self-hosted), including a **stale-camera alert** when an
   active job stops producing snapshots
@@ -477,6 +482,19 @@ Retention removes only snapshots, never built videos. Pick a window
 comfortably longer than your longest manual build range, otherwise a "full
 history" build will find missing frames.
 
+A per-job **storage quota** (MB, `0` = unlimited) is the size-based twin of
+the retention window: when a job exceeds it, the oldest non-favourite
+snapshots are trimmed until it fits (frames a pending auto-build still needs
+stay protected) and a `quota_cleanup` notification is sent.
+
+### Storage Guard
+
+**Settings → Storage Guard** pauses capturing and automatic builds when free
+space on the captures volume drops below a configured minimum (in GB, `0` =
+off). Retention and quota cleanups keep running while paused so space gets
+freed, a `storage_low` notification is sent once per low-space episode, and
+capturing resumes automatically when there is room again.
+
 ---
 
 ## Text Overlay and Template Variables
@@ -682,6 +700,8 @@ Both channels share one event selection:
 | `auto_build_complete` / `auto_build_failed` | Automatic timelapse builds finish or fail |
 | `video_build_completed` / `video_build_failed` | Manual builds finish or fail |
 | `retention_cleanup` | Expired snapshots were deleted by the retention sweep |
+| `quota_cleanup` | Oldest snapshots were trimmed because a job exceeded its storage quota |
+| `storage_low` | Free disk space fell below the configured minimum — capturing paused (high priority) |
 
 ---
 
@@ -751,6 +771,10 @@ stays bounded.
 - Back up `/app/data` (the database) and `/captures`. `/timelapses` can be
   rebuilt from captures if needed; export archives are a convenient way to
   back up individual jobs.
+- **Settings → Backup & Restore** downloads a backup ZIP (database +
+  uploaded watermarks + manifest) with one click. Restoring keeps a
+  timestamped copy of the previous database and signs everybody out — restart
+  the app afterwards so every component uses the restored data.
 - **Keep the database on local storage** (SSD preferred). SQLite relies on
   filesystem locking, which does not work reliably over network mounts
   (NFS/SMB). Capture and video volumes may live on network storage, though

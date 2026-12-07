@@ -43,7 +43,7 @@ NTFY_DEFAULTS = {
 
 # Events that deserve the user's attention right now get high priority in ntfy
 _HIGH_PRIORITY_EVENTS = {
-    'warning', 'stale_capture', 'auto_build_failed', 'video_build_failed',
+    'warning', 'stale_capture', 'storage_low', 'auto_build_failed', 'video_build_failed',
 }
 
 

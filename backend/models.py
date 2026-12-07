@@ -74,6 +74,7 @@ class JobCreate(BaseModel):
     stale_alert_minutes: int = Field(default=0, ge=0, le=10080, description="Notify when an active job hasn't captured for this many minutes (0 = off)")
     auto_build_encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$", description="Video encoder; 'auto' picks the best available hardware encoder")
     auto_build_target_seconds: int = Field(default=0, ge=0, le=86400, description="Target auto-build video length in seconds (0 = use the FPS setting)")
+    storage_quota_mb: int = Field(default=0, ge=0, le=10_000_000, description="Delete oldest snapshots when a job exceeds this many MB (0 = unlimited)")
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     tag_ids: Optional[List[int]] = None
@@ -179,6 +180,7 @@ class JobUpdate(BaseModel):
     stale_alert_minutes: Optional[int] = Field(None, ge=0, le=10080)
     auto_build_encoder: Optional[str] = Field(None, pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$")
     auto_build_target_seconds: Optional[int] = Field(None, ge=0, le=86400)
+    storage_quota_mb: Optional[int] = Field(None, ge=0, le=10_000_000)
     tag_ids: Optional[List[int]] = None
 
     @field_validator('url')
@@ -253,6 +255,7 @@ class JobResponse(BaseModel):
     stale_alert_minutes: int = 0
     auto_build_encoder: str = "auto"
     auto_build_target_seconds: int = 0
+    storage_quota_mb: int = 0
     slug: str = ""
     source_width: Optional[int] = None
     source_height: Optional[int] = None

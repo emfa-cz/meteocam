@@ -161,6 +161,8 @@ def init_db():
         ensure_column(conn, "jobs", "stale_alert_minutes", "INTEGER DEFAULT 0")
         ensure_column(conn, "jobs", "auto_build_encoder", "TEXT DEFAULT 'auto'")
         ensure_column(conn, "jobs", "auto_build_target_seconds", "INTEGER DEFAULT 0")
+        # Per-job storage quota in MB (0 = unlimited)
+        ensure_column(conn, "jobs", "storage_quota_mb", "INTEGER DEFAULT 0")
         
         # Every job needs a slug to publish its latest snapshot at /<slug>.
         # Backfill lazily instead of maintaining a NOT NULL constraint, so

@@ -228,6 +228,114 @@ def purge_expired_captures(job: dict, now: Optional[datetime] = None) -> dict:
     return result
 
 
+def purge_job_to_quota(job: dict, now: Optional[datetime] = None) -> dict:
+    """Delete the oldest snapshots until a job is back under its storage quota.
+
+    Per-job quota (``storage_quota_mb``, 0 = unlimited). Favourites and frames
+    a pending auto-build still needs are never touched; a job with a video
+    build in progress is skipped. Returns {'job_id', 'deleted', 'bytes_freed'}.
+    """
+    result = {'job_id': job['id'], 'deleted': 0, 'bytes_freed': 0}
+    quota_mb = int(job.get('storage_quota_mb') or 0)
+    if quota_mb <= 0:
+        return result
+
+    job_id = job['id']
+    quota_bytes = quota_mb * 1024 * 1024
+
+    # Frames a pending auto-build still needs are protected (same rule as the
+    # time-based retention window)
+    pending_from = None
+    if job.get('auto_build_enabled') and job.get('last_auto_build_at'):
+        try:
+            pending_from = parse_iso(job['last_auto_build_at'])
+        except (ValueError, TypeError):
+            pending_from = None
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        if _job_has_build_in_progress(cursor, job_id):
+            logger.info(f"Quota: skipping job {job_id} ('{job['name']}') — video build in progress")
+            return result
+
+        row = cursor.execute(
+            "SELECT COALESCE(SUM(file_size), 0) FROM captures WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        total = row[0] or 0
+        if total <= quota_bytes:
+            return result
+
+        cursor.execute("""
+            SELECT id, file_path, file_size, captured_at FROM captures
+            WHERE job_id = ? AND COALESCE(is_favorite, 0) = 0
+            ORDER BY captured_at ASC
+            LIMIT ?
+        """, (job_id, MAX_DELETES_PER_JOB))
+        candidates = [dict_from_row(row) for row in cursor.fetchall()]
+
+    if not candidates:
+        return result
+
+    to_delete = []
+    remaining = total
+    for capture in candidates:
+        if remaining <= quota_bytes:
+            break
+        if pending_from:
+            try:
+                if parse_iso(capture['captured_at']) >= pending_from:
+                    continue
+            except (ValueError, TypeError):
+                pass
+        to_delete.append(capture)
+        remaining -= capture['file_size'] or 0
+
+    if not to_delete:
+        return result
+
+    # Delete files/thumbnails first (no transaction held), then the rows in
+    # committed chunks — same pattern as the time-based sweep.
+    bytes_freed = 0
+    captures_base = _captures_base()
+    for capture in to_delete:
+        abs_path = resolve_capture_path(capture['file_path'])
+        try:
+            delete_capture_file(abs_path, delete_thumbnail)
+            cleanup_empty_parents(abs_path, captures_base)
+        except Exception as e:
+            logger.error(f"Quota: failed to delete file {abs_path}: {e}")
+        bytes_freed += capture['file_size'] or 0
+
+    for start in range(0, len(to_delete), DELETE_CHUNK_SIZE):
+        chunk = to_delete[start:start + DELETE_CHUNK_SIZE]
+        ids = [c['id'] for c in chunk]
+        placeholders = ','.join('?' for _ in ids)
+        with get_db() as conn:
+            conn.execute(f"DELETE FROM captures WHERE id IN ({placeholders})", ids)
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM captures WHERE job_id = ?",
+            (job_id,)
+        )
+        remaining_count, remaining_bytes = cursor.fetchone()
+        cursor.execute(
+            "UPDATE jobs SET capture_count = ?, storage_size = ?, updated_at = ? WHERE id = ?",
+            (remaining_count, remaining_bytes, to_iso(now or get_now()), job_id)
+        )
+
+    result['deleted'] = len(to_delete)
+    result['bytes_freed'] = bytes_freed
+    logger.info(
+        f"Quota: deleted {result['deleted']} snapshot(s) "
+        f"({bytes_freed / 1024 / 1024:.1f} MB) to stay under {quota_mb} MB "
+        f"for job {job_id} ('{job['name']}')"
+    )
+    return result
+
+
 def _spawn_sweep_thread(now: datetime):
     """Start the sweep on a daemon thread. Indirection kept separate so tests
     can substitute a synchronous runner without patching threading globally."""

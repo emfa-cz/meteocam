@@ -157,13 +157,13 @@ async def create_job(job: JobCreate):
                 warning_threshold,
                 auto_build_enabled, auto_build_interval_hours, auto_build_time, auto_build_fps,
                 auto_build_quality, auto_build_resolution, auto_build_text_overlay,
-                auto_build_encoder, auto_build_target_seconds,
+                auto_build_encoder, auto_build_target_seconds, storage_quota_mb,
                 capture_quality, capture_resolution, retention_days,
                 latitude, longitude, daylight_only, stale_alert_minutes,
                 source_width, source_height,
                 last_auto_build_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             job.name, job.url, job.stream_type.value,
             to_iso(job.start_datetime),
@@ -183,6 +183,7 @@ async def create_job(job: JobCreate):
             job.auto_build_text_overlay,
             job.auto_build_encoder,
             job.auto_build_target_seconds,
+            job.storage_quota_mb,
             job.capture_quality,
             job.capture_resolution,
             job.retention_days,
@@ -543,6 +544,10 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.auto_build_target_seconds is not None:
             updates.append("auto_build_target_seconds = ?")
             values.append(job_update.auto_build_target_seconds)
+
+        if job_update.storage_quota_mb is not None:
+            updates.append("storage_quota_mb = ?")
+            values.append(job_update.storage_quota_mb)
         
         # Opting a job's snapshot URL into public access is a deliberate,
         # security-relevant choice, so it's logged as an event too.
