@@ -99,6 +99,19 @@ def init_db():
         cursor.execute("""
             CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)
         """)
+        # Sessions belong to a user account (legacy rows have NULL = admin)
+        ensure_column(conn, "sessions", "user_id", "INTEGER")
+
+        # User accounts: 'admin' can do everything, 'viewer' is read-only
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'viewer',
+                created_at TEXT NOT NULL
+            )
+        """)
         
         # Jobs table
         cursor.execute("""

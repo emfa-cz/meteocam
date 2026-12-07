@@ -16,7 +16,7 @@ import os
 from .database import init_db
 from .routers import jobs, captures, videos, settings, storage, tags, devices
 from .services.capture_scheduler import CaptureScheduler
-from .auth import verify_api_key, api_key_header, api_key_query, ensure_admin_password
+from .auth import verify_api_key, api_key_header, api_key_query, ensure_admin_user
 from . import config
 
 
@@ -83,8 +83,8 @@ async def lifespan(app: FastAPI):
     # Startup
     init_db()
 
-    # Ensure the web UI has a password before any request can be served
-    ensure_admin_password()
+    # Ensure the web UI has an admin account before any request can be served
+    ensure_admin_user()
     
     # Ensure required directories exist (use DB settings with config fallbacks)
     import os

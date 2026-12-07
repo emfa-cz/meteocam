@@ -4,7 +4,7 @@ Settings API endpoints
 import asyncio
 import os
 import re
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import logging
 
 from .. import config
+from ..auth import require_admin
 from ..database import get_db, generate_api_key
 from ..utils import get_now, to_iso
 from ..services.webhook import send_test_webhook, DEFAULT_PAYLOAD_TEMPLATE
@@ -467,4 +468,99 @@ async def restore_backup(file: UploadFile = File(...)):
         "message": "Backup restored. Restart the app to apply it everywhere; "
                    "all sessions were replaced by the backup's.",
     }
+
+
+# ---------------------------------------------------------------------------
+# User accounts (admin only — viewers are read-only everywhere)
+# ---------------------------------------------------------------------------
+
+class UserCreateRequest(BaseModel):
+    username: str
+    password: str
+    role: str = 'viewer'
+
+
+class UserRoleRequest(BaseModel):
+    role: str
+
+
+class UserPasswordRequest(BaseModel):
+    new_password: str
+
+
+class UserResponse(BaseModel):
+    id: int
+    username: str
+    role: str
+    created_at: str
+
+
+class MessageResponse(BaseModel):
+    success: bool = True
+    message: str
+
+
+@router.get("/users", response_model=List[UserResponse], dependencies=[Depends(require_admin)])
+async def list_users_endpoint():
+    """List user accounts (admin only)."""
+    from .. import auth
+    return auth.list_users()
+
+
+@router.post("/users", response_model=UserResponse, status_code=201)
+async def create_user_endpoint(payload: UserCreateRequest):
+    """Create a user account ('admin' or read-only 'viewer')."""
+    from .. import auth
+    try:
+        user = auth.create_user(payload.username, payload.password, payload.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"User '{user['username']}' created with role '{user['role']}'")
+    return user
+
+
+@router.patch("/users/{user_id}", response_model=UserResponse)
+async def update_user_endpoint(user_id: int, payload: UserRoleRequest):
+    """Change a user's role. The last remaining admin cannot be demoted."""
+    from .. import auth
+    try:
+        user = auth.update_user_role(user_id, payload.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"User '{user['username']}' role set to '{user['role']}'")
+    return user
+
+
+@router.delete("/users/{user_id}", status_code=204)
+async def delete_user_endpoint(user_id: int, request: Request):
+    """Delete a user account. You cannot delete yourself, nor the last admin."""
+    from .. import auth
+    current = auth.get_session_user(request)
+    if current and current.get("id") == user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+    try:
+        auth.delete_user(user_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"User {user_id} deleted")
+
+
+@router.post("/users/{user_id}/password", response_model=MessageResponse)
+async def reset_user_password_endpoint(user_id: int, payload: UserPasswordRequest):
+    """Set a new password for another user (signs that user out everywhere)."""
+    from .. import auth
+    if len(payload.new_password) < auth.MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Password must be at least {auth.MIN_PASSWORD_LENGTH} characters",
+        )
+    if len(payload.new_password) > auth.MAX_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail="Password is too long")
+    user = auth.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    auth.update_user_password(user_id, payload.new_password)
+    auth.revoke_user_sessions(user_id)
+    logger.info(f"Password reset for user '{user['username']}'")
+    return MessageResponse(message=f"Password updated for {user['username']}")
 

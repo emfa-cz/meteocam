@@ -876,6 +876,7 @@ async function initAuthGate() {
     }
 
     if (status && status.authenticated) {
+        window._currentUser = { username: status.username, role: status.role };
         showApp();
         return;
     }
@@ -946,7 +947,10 @@ async function submitLogin(event) {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password: input.value })
+            body: JSON.stringify({
+                username: document.getElementById('login-username')?.value.trim() || 'admin',
+                password: input.value,
+            })
         });
 
         if (res.ok) {
@@ -6757,6 +6761,7 @@ async function loadSettings() {
     loadNtfySettings();
     // Storage guard + backup/restore
     loadStorageGuard();
+    loadUsers();
     const restoreInput = document.getElementById('restore-backup-file');
     if (restoreInput && !restoreInput._wired) {
         restoreInput._wired = true;
@@ -7165,9 +7170,99 @@ async function restoreBackupFile(input) {
 }
 
 // =============================================================================
-// Weather & Location helpers
+// User accounts (Settings > Security, admin only)
 // =============================================================================
 
+async function loadUsers() {
+    const block = document.getElementById('users-admin-block');
+    const list = document.getElementById('users-list');
+    if (!block || !list) return;
+    try {
+        const users = await apiRequest('/settings/users');
+        block.style.display = 'block';
+        const me = window._currentUser?.username || '';
+        list.innerHTML = users.map(u => `
+            <div class="flex-between" style="padding:0.5rem 0.6rem; background:var(--bg-color); border-radius:var(--radius-sm); margin-bottom:0.4rem; gap:0.5rem; flex-wrap:wrap;">
+                <div style="flex:1; min-width:120px;">
+                    <strong>${escapeHtml(u.username)}</strong>
+                    ${u.username === me ? '<small style="color:var(--text-secondary);"> (you)</small>' : ''}
+                </div>
+                <select class="form-control" style="flex:0 0 110px; font-size:0.8rem;" onchange="updateUserRole(${u.id}, this.value)" ${u.username === me ? 'disabled' : ''}>
+                    <option value="viewer" ${u.role === 'viewer' ? 'selected' : ''}>Viewer</option>
+                    <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+                </select>
+                <button class="btn btn-sm btn-secondary" style="font-size:0.75rem;" onclick="resetUserPassword(${u.id}, '${escapeAttr(u.username)}')">Reset password</button>
+                <button class="btn btn-sm btn-danger" style="font-size:0.75rem;" ${u.username === me ? 'disabled' : ''} onclick="confirmDeleteUser(${u.id}, '${escapeAttr(u.username)}')">Delete</button>
+            </div>`).join('');
+    } catch (error) {
+        // Viewer accounts get a 403 here — hide the whole block
+        block.style.display = 'none';
+    }
+}
+
+async function addUserAccount() {
+    const username = document.getElementById('new-user-username')?.value.trim();
+    const password = document.getElementById('new-user-password')?.value;
+    const role = document.getElementById('new-user-role')?.value || 'viewer';
+    if (!username) {
+        showNotification('Enter a username', 'error');
+        return;
+    }
+    if (!password || password.length < 8) {
+        showNotification('Password must be at least 8 characters', 'error');
+        return;
+    }
+    try {
+        await apiRequest('/settings/users', { method: 'POST', body: { username, password, role } });
+        document.getElementById('new-user-username').value = '';
+        document.getElementById('new-user-password').value = '';
+        showNotification(`User '${username}' created`, 'success');
+        loadUsers();
+    } catch (error) {
+        showNotification(error.message || 'Failed to create user', 'error');
+    }
+}
+
+async function updateUserRole(userId, role) {
+    try {
+        await apiRequest(`/settings/users/${userId}`, { method: 'PATCH', body: { role } });
+        showNotification('Role updated', 'success');
+        loadUsers();
+    } catch (error) {
+        showNotification(error.message || 'Failed to update role', 'error');
+        loadUsers();
+    }
+}
+
+function confirmDeleteUser(userId, username) {
+    confirmAction(`Delete the user '${username}'? They will be signed out everywhere.`, async () => {
+        try {
+            await apiRequest(`/settings/users/${userId}`, { method: 'DELETE' });
+            showNotification(`User '${username}' deleted`, 'success');
+            loadUsers();
+        } catch (error) {
+            showNotification(error.message || 'Failed to delete user', 'error');
+        }
+    });
+}
+
+async function resetUserPassword(userId, username) {
+    const password = window.prompt(`New password for '${username}' (min 8 characters):`);
+    if (!password) return;
+    try {
+        const data = await apiRequest(`/settings/users/${userId}/password`, {
+            method: 'POST',
+            body: { new_password: password },
+        });
+        showNotification(data.message || 'Password updated', 'success');
+    } catch (error) {
+        showNotification(error.message || 'Failed to reset password', 'error');
+    }
+}
+
+// =============================================================================
+// Weather & Location helpers
+// =============================================================================
 const _geoResults = {};
 
 async function searchLocation(queryId, resultsId, latId, lonId) {

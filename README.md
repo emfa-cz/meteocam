@@ -133,6 +133,9 @@ Typical uses:
 
 - Web login backed by server-side sessions (opaque HttpOnly cookie; the
   database stores only a hash of each token)
+- **User accounts with roles** — `admin` can do everything, `viewer` is
+  read-only — managed under **Settings → Security**; the last administrator
+  can't be deleted or demoted
 - API key for external integrations and scripts
 - Login rate limiting and cross-origin (CSRF) protection on state changes
 
@@ -288,11 +291,12 @@ ignores the block unless run with `--compatibility`. Run
 ### First Sign-In
 
 On first start Meteocam creates its database, generates an API key, and makes
-sure a web password exists:
+sure an admin account exists:
 
-- **`ADMIN_PASSWORD` set** → that is the password.
-- **Not set** → a random password is generated once and printed to the
-  container log:
+- **`ADMIN_PASSWORD` set** → that is the `admin` account's password.
+- **Not set** → an existing pre-accounts password is migrated to the `admin`
+  account when present; otherwise a random password is generated once and
+  printed to the container log:
 
   ```
   Meteocam: no admin password was configured.
@@ -305,8 +309,10 @@ sure a web password exists:
   docker compose logs meteocam | grep -i "generated initial password"
   ```
 
-Sign in with it, then change the password under **Settings → Security**.
-Changing the password signs out every other browser session.
+Sign in as **admin** with it, then change the password under
+**Settings → Security**. Changing the password signs out every other browser
+session. Additional `admin` or read-only `viewer` accounts are managed in the
+same place; the last administrator can never be deleted or demoted.
 
 The **API key** used by external tools lives on the same Settings page.
 
@@ -715,14 +721,17 @@ you explicitly configure webhooks.
 
 **Authentication**
 
-- The web UI is password-protected. Signing in creates a server-side session;
-  the browser holds only an opaque `HttpOnly` cookie whose database copy is a
+- The web UI is protected by user accounts with roles: `admin` (full access)
+  and `viewer` (read-only). Signing in creates a server-side session; the
+  browser holds only an opaque `HttpOnly` cookie whose database copy is a
   SHA-256 hash — a copied database cannot be replayed as a live session.
 - All API endpoints accept either a valid session or the API key
-  (`X-API-Key` header or `api_key` query parameter).
+  (`X-API-Key` header or `api_key` query parameter). Viewer sessions are
+  restricted to read-only requests; API keys always act as admin.
 - Five failed login attempts from one address lock that address out for five
   minutes.
-- Changing the password revokes every existing session.
+- Changing the password revokes every existing session; resetting another
+  user's password signs that user out everywhere.
 - Per-job snapshot URLs are key-protected by default and can be made public
   individually (see [above](#the-snapshot-url)).
 
@@ -1011,7 +1020,7 @@ for that long.
 | Video processing | ffmpeg (frame capture, x264 encoding, GIF conversion) |
 | Image processing | Pillow (thumbnails, text overlays) |
 | Container | Docker (`python:3.13-slim`, linux/amd64 + linux/arm64) |
-| Authentication | Web login (server-side session cookie) + API key |
+| Authentication | Web login (server-side sessions, admin/viewer roles) + API key |
 
 ---
 

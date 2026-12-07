@@ -25,6 +25,8 @@
             <div class="login-brand"><span class="brand-bold">meteo</span><span class="brand-light">cam</span></div>
             <p class="login-subtitle">Sign in to manage captures and timelapses</p>
             <form id="login-form" class="login-form" onsubmit="submitLogin(event)">
+                <label for="login-username">Username</label>
+                <input type="text" id="login-username" class="form-control" autocomplete="username" value="admin" required>
                 <label for="login-password">Password</label>
                 <input type="password" id="login-password" class="form-control" autocomplete="current-password" required>
                 <div id="login-error" class="login-error" role="alert"></div>
@@ -652,13 +654,30 @@
                     <div class="settings-section">
                         <h3>Security</h3>
                         <p class="settings-description">
-                            Password required to sign in to the web interface. Changing it signs out every other browser.
+                            Your password. Changing it signs out every other browser session.
                         </p>
                         <div class="password-change-grid">
                             <input type="password" id="current-password" class="form-control" autocomplete="current-password" placeholder="Current password">
                             <input type="password" id="new-password" class="form-control" autocomplete="new-password" placeholder="New password (min 8 characters)">
                             <input type="password" id="confirm-password" class="form-control" autocomplete="new-password" placeholder="Confirm new password">
                             <button class="btn btn-accent" onclick="changePassword(this)">Update password</button>
+                        </div>
+
+                        <div id="users-admin-block" style="margin-top:1.75rem; padding-top:1rem; border-top:1px solid var(--border-color); display:none;">
+                            <h4 style="margin:0 0 0.35rem;">Users</h4>
+                            <p class="settings-description" style="margin-bottom:0.75rem;">
+                                <strong>Admin</strong> accounts can change everything; <strong>viewer</strong> accounts only have read access. Passwords need at least 8 characters.
+                            </p>
+                            <div id="users-list"></div>
+                            <div class="form-row" style="margin-top:0.75rem; gap:0.5rem; flex-wrap:wrap;">
+                                <input type="text" id="new-user-username" class="form-control" placeholder="Username" style="flex:1; min-width:140px;" autocomplete="off">
+                                <input type="password" id="new-user-password" class="form-control" placeholder="Password (min 8)" style="flex:1; min-width:140px;" autocomplete="new-password">
+                                <select id="new-user-role" class="form-control" style="flex:0 0 110px;">
+                                    <option value="viewer">Viewer</option>
+                                    <option value="admin">Admin</option>
+                                </select>
+                                <button class="btn btn-accent" onclick="addUserAccount()">Add User</button>
+                            </div>
                         </div>
                     </div>
 
