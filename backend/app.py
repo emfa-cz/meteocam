@@ -143,9 +143,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 
-        # Cache static assets with versioned URLs (cache buster ?v= handles invalidation)
+        # Static assets: revalidate on every load instead of trusting a blind
+        # max-age. StaticFiles sends ETag/Last-Modified, so an unchanged file
+        # is a cheap 304 — while a changed one is picked up immediately. A
+        # stale cached app.js after an update used to break the UI for up to
+        # a day (e.g. old JS querying elements the new HTML no longer has).
         if request.url.path.startswith("/static/"):
-            response.headers["Cache-Control"] = "public, max-age=86400"
+            response.headers["Cache-Control"] = "no-cache"
 
         return response
 
