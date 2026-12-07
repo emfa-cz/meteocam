@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/static/img/icon-192.png" width="96" alt="Meteocam">
+  <img src="frontend/static/img/logo.png" width="220" alt="Meteocam">
 </p>
 
 <h1 align="center">Meteocam</h1>
