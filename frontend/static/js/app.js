@@ -237,7 +237,12 @@ async function apiRequest(endpoint, options = {}) {
     }
     
     const response = await fetch(url, fetchOptions);
-    
+
+    if (response.status === 401) {
+        handleSessionExpired();
+        throw new Error('Session expired');
+    }
+
     if (!response.ok) {
         const error = await response.json().catch(() => ({ detail: 'Unknown error' }));
         const message = typeof error.detail === 'string' 
@@ -288,6 +293,9 @@ function setValues(values) {
 let _notificationTimer = null;
 
 function showNotification(message, type = 'success') {
+    // Never stack toasts on top of the login screen; it has its own error area.
+    if (document.body.classList.contains('auth-unauthenticated')) return;
+
     const toast = document.getElementById('notification-toast');
     const messageEl = document.getElementById('notification-message');
     
@@ -441,6 +449,13 @@ function detectStreamType(url) {
 function startEventPolling() {
     fetchEvents();
     _eventPollTimer = setInterval(fetchEvents, 30000);
+}
+
+function stopEventPolling() {
+    if (_eventPollTimer) {
+        clearInterval(_eventPollTimer);
+        _eventPollTimer = null;
+    }
 }
 
 function refreshEventsSoon() {
@@ -726,7 +741,16 @@ function toggleTimeWindow() {
 }
 
 // Initialize app
+// Real initialization is deferred until the server confirms a valid session
+// (see initAuthGate / startApp below).
 document.addEventListener('DOMContentLoaded', () => {
+    initAuthGate();
+});
+
+function startApp() {
+    if (_appStarted) return;
+    _appStarted = true;
+
     setupNavigation();
 
     // Populate template variable hints from shared definitions
@@ -810,11 +834,181 @@ document.addEventListener('DOMContentLoaded', () => {
     // Mount create-job auto-build overlay widget
     initCreateJobOverlay();
     
-    // Prevent Enter key from submitting forms
-    document.querySelectorAll('form').forEach(form => {
+    // Prevent Enter key from submitting forms (the login form is the one place
+    // where Enter should submit, so it is excluded)
+    document.querySelectorAll('form:not(#login-form)').forEach(form => {
         form.addEventListener('keydown', preventEnterSubmit);
     });
-});
+}
+
+// =============================================================================
+// Authentication gate
+// =============================================================================
+
+let _appStarted = false;
+let _sessionExpiredHandled = false;
+
+async function initAuthGate() {
+    let status = null;
+    let reachable = false;
+
+    try {
+        const res = await fetch('/api/auth/status', {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
+        if (res.ok) {
+            status = await res.json();
+            reachable = true;
+        }
+    } catch (e) {
+        // Server unreachable (or opened as a static preview without the API).
+    }
+
+    if (status && status.authenticated) {
+        showApp();
+        return;
+    }
+
+    if (!reachable) {
+        showLoginScreen('Could not reach the Meteocam server.');
+    } else if (status && status.password_set === false) {
+        showLoginScreen('No password is configured yet. Check the container logs for the initial password.');
+    } else {
+        showLoginScreen('');
+    }
+}
+
+function showApp() {
+    document.body.classList.remove('auth-checking', 'auth-unauthenticated');
+    document.body.classList.add('auth-ready');
+    startApp();
+}
+
+function showLoginScreen(message) {
+    document.body.classList.remove('auth-checking', 'auth-ready');
+    document.body.classList.add('auth-unauthenticated');
+
+    const errorEl = document.getElementById('login-error');
+    if (errorEl) {
+        errorEl.textContent = message || '';
+    }
+
+    const input = document.getElementById('login-password');
+    if (input) {
+        input.value = '';
+        setTimeout(() => input.focus(), 30);
+    }
+}
+
+function stopAllPolling() {
+    refreshIntervals.forEach(clearInterval);
+    refreshIntervals = [];
+    if (videoRefreshInterval) {
+        clearInterval(videoRefreshInterval);
+        videoRefreshInterval = null;
+    }
+    if (typeof stopEventPolling === 'function') stopEventPolling();
+    if (typeof stopHomepagePoll === 'function') stopHomepagePoll();
+}
+
+function handleSessionExpired() {
+    if (_sessionExpiredHandled) return;
+    _sessionExpiredHandled = true;
+    stopAllPolling();
+    showLoginScreen('Your session has expired. Sign in again.');
+}
+
+async function submitLogin(event) {
+    event.preventDefault();
+
+    const input = document.getElementById('login-password');
+    const button = document.getElementById('login-submit-btn');
+    const errorEl = document.getElementById('login-error');
+    if (!input || !button) return;
+
+    if (errorEl) errorEl.textContent = '';
+    button.disabled = true;
+    button.textContent = 'Signing in...';
+
+    try {
+        const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: input.value })
+        });
+
+        if (res.ok) {
+            window.location.reload();
+            return;
+        }
+
+        let message = 'Incorrect password.';
+        if (res.status === 429) {
+            message = 'Too many failed attempts. Try again in a few minutes.';
+        } else {
+            try {
+                const data = await res.json();
+                if (typeof data.detail === 'string') message = data.detail;
+            } catch (e) { /* keep fallback */ }
+        }
+        if (errorEl) errorEl.textContent = message;
+        input.select();
+    } catch (e) {
+        if (errorEl) errorEl.textContent = 'Could not reach the server.';
+    } finally {
+        button.disabled = false;
+        button.textContent = 'Sign in';
+    }
+}
+
+async function logout() {
+    try {
+        await fetch('/api/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' }
+        });
+    } catch (e) { /* clear the cookie server-side is best-effort; reload anyway */ }
+    window.location.reload();
+}
+
+async function changePassword(button) {
+    const current = document.getElementById('current-password');
+    const next = document.getElementById('new-password');
+    const confirm = document.getElementById('confirm-password');
+    if (!current || !next || !confirm) return;
+
+    if (!current.value) {
+        showNotification('Enter your current password', 'error');
+        return;
+    }
+    if (next.value.length < 8) {
+        showNotification('New password must be at least 8 characters', 'error');
+        return;
+    }
+    if (next.value !== confirm.value) {
+        showNotification('New passwords do not match', 'error');
+        return;
+    }
+
+    if (button) button.disabled = true;
+    try {
+        await apiRequest('/auth/password', {
+            method: 'POST',
+            body: { current_password: current.value, new_password: next.value }
+        });
+        current.value = '';
+        next.value = '';
+        confirm.value = '';
+        showNotification('Password updated', 'success');
+    } catch (error) {
+        showNotification(error.message || 'Failed to update password', 'error');
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
 
 // Navigation & Routing
 const _routeMap = {

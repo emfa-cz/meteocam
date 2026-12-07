@@ -16,7 +16,7 @@ import os
 from .database import init_db
 from .routers import jobs, captures, videos, settings, storage, tags, devices
 from .services.capture_scheduler import CaptureScheduler
-from .auth import verify_api_key, api_key_header, api_key_query
+from .auth import verify_api_key, api_key_header, api_key_query, ensure_admin_password
 from . import config
 
 
@@ -82,6 +82,9 @@ async def lifespan(app: FastAPI):
     
     # Startup
     init_db()
+
+    # Ensure the web UI has a password before any request can be served
+    ensure_admin_password()
     
     # Ensure required directories exist (use DB settings with config fallbacks)
     import os
@@ -122,7 +125,7 @@ app = FastAPI(
     redoc_url=None  # Disable ReDoc, use Swagger UI only
 )
 
-# CORS middleware - same-origin only (web UI uses Referer auth, external clients use API keys)
+# CORS middleware - same-origin only (web UI uses session cookies, external clients use API keys)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[],
@@ -148,6 +151,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+# Authentication endpoints (login/logout/password). No global API-key
+# dependency: /status and /login must work while signed out.
+from .routers import auth_router
+app.include_router(auth_router.router, prefix="/api/auth", tags=["auth"])
 
 # Import router (separate for upload size limit)
 from .routers import import_router
@@ -227,10 +235,11 @@ async def job_latest_snapshot(
     change.
 
     Access is per job. By default the URL is protected exactly like the rest of
-    the API (add `?api_key=...` when embedding it from another page, since a
-    plain <img> tag can't send a header). A job can opt out of that requirement
-    with its "Public Snapshot URL" setting, which is what makes the URL usable
-    as a bare embed on a site that isn't the Meteocam host.
+    the API (a signed-in browser session, or `?api_key=...` when embedding it
+    from another host, since a plain <img> tag can't send a header). A job can
+    opt out of that requirement with its "Public Snapshot URL" setting, which
+    is what makes the URL usable as a bare embed on a site that isn't the
+    Meteocam host.
 
     Registered above the SPA catch-all so it takes precedence. Any path that
     isn't a job slug falls through to the SPA shell, which keeps every

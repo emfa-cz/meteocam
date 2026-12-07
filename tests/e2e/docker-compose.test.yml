@@ -15,6 +15,7 @@ services:
       - PGID=1000
       - TZ=Etc/UTC
       - LOG_LEVEL=INFO
+      - ADMIN_PASSWORD=e2e-admin-password
     ports:
       - "127.0.0.1:28080:8080"
     volumes:
@@ -46,6 +47,7 @@ services:
     environment:
       - METEOCAM_BASE_URL=http://meteocam:8080
       - METEOCAM_DB_PATH=/app/data/meteocam.db
+      - METEOCAM_ADMIN_PASSWORD=e2e-admin-password
     volumes:
       - ./:/tests:ro
       # Not :ro: SQLite's WAL mode needs to open the -shm index file in

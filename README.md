@@ -110,7 +110,7 @@ Meteocam runs as a Docker container. The only requirement is a host with Docker 
 
 4. Open `http://your-host:8080` in a browser.
 
-That is all you need to get started. The application will initialize its database on first run and generate an API key for external access.
+That is all you need to get started. The application will initialize its database on first run, generate an API key for external access, and generate a web-interface password. The first password is printed to the container log — run `docker compose logs meteocam` to see it, then change it under **Settings → Security**. To choose the password yourself, set the `ADMIN_PASSWORD` environment variable instead.
 
 ### Docker Compose Configuration
 
@@ -174,6 +174,8 @@ services:
 | `FFMPEG_TIMEOUT` | `10` | No | Timeout in seconds for ffmpeg frame capture operations. |
 | `VIDEO_BUILD_STALL_TIMEOUT` | `120` | No | Kill a video build if ffmpeg produces no output for this many seconds (detects a hung/stalled build, not total build duration). |
 | `VERSION_CHECK` | `true` | No | Set to `false` to disable the outbound GitHub release check made when the Settings page loads. |
+| `ADMIN_PASSWORD` | *(generated)* | No | Web-interface password. When set, it is applied on every start (also useful as a recovery path if you forget the password). When unset, a random password is generated once and printed to the container log. |
+| `SESSION_MAX_AGE_DAYS` | `30` | No | How many days a browser stays signed in before the password is required again. |
 
 ### Resource Limits
 
@@ -467,9 +469,8 @@ A few things worth knowing about that URL:
   becomes `/storage-2`, not `/storage`
 
 > **Tip:** if you only ever open these URLs from the Meteocam web UI itself, you never
-> need the key or the public setting — same-origin requests from the bundled UI are
-> always allowed. The two options above are only about embedding the image somewhere
-> else.
+> need the key or the public setting — the signed-in browser session is accepted. The
+> two options above are only about embedding the image somewhere else.
 
 ---
 
@@ -544,8 +545,9 @@ The SQLite database holds job configuration, capture metadata, video records, ta
 Meteocam is designed for self-hosted use. No data leaves your network unless you explicitly configure webhooks.
 
 **Authentication:**
-- All API endpoints require an API key (auto-generated, visible in Settings)
-- The web interface is exempt from key requirements when accessed from the same origin
+- The web interface is protected by a password. Signing in creates a server-side session; the browser only holds an opaque `HttpOnly` cookie whose database copy is a hash, so the session cannot be reconstructed from the database
+- All API endpoints require either that session or an API key (auto-generated, visible in Settings)
+- Five failed login attempts from one address lock that address out for five minutes
 - Per-job snapshot URLs at the site root (`/<job-slug>`) require the key by default. They can be made public per job with the **Public Snapshot URL** setting, for embedding the camera view in a page on another host — off by default, since a public URL means anyone who can reach the server can view that camera's latest frame
 
 **Network hardening:**
@@ -566,7 +568,7 @@ Meteocam is designed for self-hosted use. No data leaves your network unless you
 
 ### API
 
-The full API is documented interactively at `/docs` (Swagger UI) when the application is running. All endpoints are under `/api/` and require authentication via the `X-API-Key` header or `api_key` query parameter.
+The full API is documented interactively at `/docs` (Swagger UI) when the application is running. All endpoints are under `/api/` and require authentication via the `X-API-Key` header or `api_key` query parameter — or a signed-in web-interface session.
 
 **Example: Create a capture job**
 
@@ -715,7 +717,7 @@ See the [ha-chronosnap README](https://github.com/kernelkaribou/ha-chronosnap#re
 | Database | SQLite with WAL journaling |
 | Video Processing | ffmpeg |
 | Container | Docker (Python slim base image) |
-| Authentication | API key (stateless, per-request validation) |
+| Authentication | Web login (server-side session cookie) + API key |
 
 ## License
 

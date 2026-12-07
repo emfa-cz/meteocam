@@ -4745,3 +4745,147 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
     border-radius: 4px;
     white-space: nowrap;
 }
+/* =============================================================================
+   Authentication: login screen, sign-out control, password form
+   ============================================================================= */
+
+/* The app shell stays hidden until the server confirms a session, so no
+   cached data or half-rendered views flash behind the login card. */
+body.auth-checking .app-container,
+body.auth-unauthenticated .app-container {
+    display: none;
+}
+
+.login-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    background: var(--bg-color);
+}
+
+body.auth-unauthenticated .login-screen {
+    display: flex;
+}
+
+.login-card {
+    width: 100%;
+    max-width: 21rem;
+    padding: 2rem 1.75rem 1.75rem;
+    background: var(--surface-color);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+}
+
+.login-brand {
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+}
+
+.login-brand .brand-bold {
+    font-weight: 600;
+}
+
+.login-brand .brand-light {
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+.login-subtitle {
+    margin: 0.35rem 0 1.5rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.login-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.login-form label {
+    font-size: 0.7rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.login-form .form-control {
+    width: 100%;
+    padding: 0.55rem 0.65rem;
+    font-size: 0.95rem;
+}
+
+.login-error {
+    color: var(--danger-color);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.login-error:empty {
+    display: none;
+}
+
+.login-submit {
+    width: 100%;
+    margin-top: 0.5rem;
+    padding: 0.6rem 1rem;
+    justify-content: center;
+}
+
+.nav-logout-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: color var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.nav-logout-btn:hover {
+    border-color: var(--border-hover);
+    background: var(--surface-hover);
+    color: var(--text-primary);
+}
+
+.nav-logout-btn svg {
+    width: 17px;
+    height: 17px;
+}
+
+.nav-logout-btn:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
+}
+
+.password-change-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0.5rem;
+    max-width: 48rem;
+    margin-top: 0.75rem;
+}
+
+.password-change-grid .btn {
+    justify-self: start;
+    align-self: center;
+}
+
+@media (max-width: 640px) {
+    .password-change-grid {
+        grid-template-columns: 1fr;
+    }
+}

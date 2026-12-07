@@ -84,6 +84,21 @@ def init_db():
                 updated_at TEXT NOT NULL
             )
         """)
+
+        # Login sessions. Only the SHA-256 hash of each token is stored, so a
+        # copied database cannot be replayed as a live session. Timestamps are
+        # Unix epoch seconds to keep expiry comparisons timezone-proof.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                user_agent TEXT
+            )
+        """)
+        cursor.execute("""
+            CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)
+        """)
         
         # Jobs table
         cursor.execute("""

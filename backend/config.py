@@ -47,6 +47,14 @@ VIDEO_BUILD_STALL_TIMEOUT = int(os.getenv("VIDEO_BUILD_STALL_TIMEOUT", 120))
 # page loads. Set VERSION_CHECK=false to disable it entirely (no network call).
 VERSION_CHECK_ENABLED = os.getenv("VERSION_CHECK", "true").strip().lower() not in ("false", "0", "no", "off")
 
+# Authentication
+# ADMIN_PASSWORD pins the web-interface password on every start. When it is
+# empty, an initial password is generated once and printed to the container log.
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+
+# How long a browser login stays valid before requiring the password again.
+SESSION_MAX_AGE_DAYS = int(os.getenv("SESSION_MAX_AGE_DAYS", "30"))
+
 # Timezone Configuration
 # The TZ environment variable determines the timezone for all datetime operations
 # This includes:

@@ -65,7 +65,7 @@ git push origin dev
 ```
 backend/
 ├── app.py                  # FastAPI app setup, lifespan, middleware, router registration
-├── auth.py                 # API key auth + same-origin/localhost bypass (see Security section)
+├── auth.py                 # Session-cookie + API-key auth (see Security section)
 ├── config.py               # Environment variable configuration
 ├── database.py             # SQLite init, WAL mode, ensure_column() migrations
 ├── models.py                # Pydantic request/response models
@@ -126,13 +126,14 @@ Privacy and security are paramount for this project — it manages users' privat
 camera footage.
 
 - **Auth model:** `backend/auth.py`'s `verify_api_key` dependency guards all
-  `/api/*` routes except a few static/health endpoints. External callers must
-  supply the `X-API-Key` header or `api_key` query param. Same-origin browser
-  requests (and literal localhost connections with no `Referer`) bypass the key.
-  **Known limitation:** this bypass trusts the client-supplied `Referer`/`Host`
-  headers, which a non-browser caller can forge — treat it as a UX convenience
-  for the bundled web UI, not as a hardened security boundary, when reasoning
-  about what's actually protected.
+  `/api/*` routes except the auth endpoints (`/api/auth/status`, `/login`,
+  `/logout`, `/password`) and static/health endpoints. A request is allowed when
+  it carries either a valid `meteocam_session` cookie (issued by the login
+  screen; stored server-side as a SHA-256 hash) or a valid API key via the
+  `X-API-Key` header / `api_key` query param. There is no Referer/localhost
+  bypass — do not reintroduce one. Password hashes are PBKDF2-SHA256 with a
+  per-password salt; sessions are revoked when the password changes. Login
+  attempts are throttled per client address.
 - **Network posture:** CORS is same-origin only (`allow_origins=[]`).
   `SecurityHeadersMiddleware` sets `X-Content-Type-Options`, `X-Frame-Options: DENY`,
   a `Referrer-Policy`, and a `Permissions-Policy` blocking camera/mic/geolocation.

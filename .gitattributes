@@ -1,0 +1,7 @@
+# Shell scripts run inside Linux containers/CI — their shebang breaks with CRLF.
+*.sh text eol=lf
+entrypoint.sh text eol=lf
+
+# Dockerfiles are consumed by the Linux daemon; keep them LF as well.
+Dockerfile text eol=lf
+*.dockerfile text eol=lf

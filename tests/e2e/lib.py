@@ -5,15 +5,22 @@ new dependencies (see .github/instructions/testing.instructions.md).
 import json
 import sqlite3
 import time
+import http.cookiejar
 from urllib import request as urlrequest, error as urlerror
 
 
 class ApiClient:
     """Minimal JSON HTTP client for talking to the app under test."""
 
-    def __init__(self, base_url, api_key=None):
+    def __init__(self, base_url, api_key=None, keep_cookies=False):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self._opener = None
+        if keep_cookies:
+            self._jar = http.cookiejar.CookieJar()
+            self._opener = urlrequest.build_opener(
+                urlrequest.HTTPCookieProcessor(self._jar)
+            )
 
     def request(self, method, path, json_body=None, headers=None, expect=None, raw=False, timeout=30):
         url = self.base_url + path
@@ -27,8 +34,9 @@ class ApiClient:
         if headers:
             hdrs.update(headers)
         req = urlrequest.Request(url, data=data, headers=hdrs, method=method)
+        open_request = self._opener.open if self._opener else urlrequest.urlopen
         try:
-            with urlrequest.urlopen(req, timeout=timeout) as resp:
+            with open_request(req, timeout=timeout) as resp:
                 status = resp.status
                 body = resp.read()
         except urlerror.HTTPError as e:
