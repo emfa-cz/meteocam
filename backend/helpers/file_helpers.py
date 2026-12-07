@@ -77,11 +77,33 @@ def validate_writable_directory(path: str, label: str = "Path"):
 
 
 def delete_capture_file(file_path: str, delete_thumbnail_fn):
-    """Delete a capture file and its thumbnail. Logs but doesn't raise on missing files."""
-    if file_path and os.path.exists(file_path):
-        os.remove(file_path)
-        logger.info(f"Deleted capture file: {file_path}")
-    delete_thumbnail_fn(file_path)
+    """Delete a capture file and its thumbnail.
+
+    When the job keeps an overlay-baked twin next to the clean capture
+    (`<name>_overlay.jpg`, overlay target "both"), that twin and its thumbnail
+    are removed as well. Logs but doesn't raise on missing files."""
+    if not file_path:
+        return
+    for path in (file_path, overlay_companion_path(file_path)):
+        if os.path.exists(path):
+            os.remove(path)
+            logger.info(f"Deleted capture file: {path}")
+        delete_thumbnail_fn(path)
+
+
+OVERLAY_SUFFIX = "_overlay"
+
+
+def overlay_companion_path(file_path: str) -> str:
+    """Path of a capture's overlay-baked twin, e.g.
+    ``.../img_000001.jpg`` -> ``.../img_000001_overlay.jpg``.
+
+    Only written when a job's overlay target is "both"; for every other job
+    the path never exists and callers fall back to the clean file."""
+    if not file_path:
+        return file_path
+    base, ext = os.path.splitext(file_path)
+    return f"{base}{OVERLAY_SUFFIX}{ext}"
 
 
 def delete_video_files(file_path: str, thumbnail_path: str | None = None):

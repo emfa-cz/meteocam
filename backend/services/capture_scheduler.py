@@ -68,15 +68,33 @@ class CaptureScheduler:
         return self.running
     
     def _run_loop(self):
-        """Main scheduler loop - runs every 10 seconds"""
+        """Main scheduler loop - paces itself with the fastest active interval
+        (10 s cycle by default, shorter when a job captures faster than that)."""
         while self.running:
             try:
                 self._check_and_capture()
             except Exception as e:
                 logger.error(f"Error in scheduler loop: {e}", exc_info=True)
             
-            # Sleep for 10 seconds before next check
-            time.sleep(10)
+            time.sleep(self._loop_sleep_seconds())
+
+    def _loop_sleep_seconds(self) -> float:
+        """How long to wait before the next scheduling pass.
+
+        Jobs can capture as often as every 0.1 s (`interval_seconds` accepts
+        decimals), so a fixed 10 s cycle would silently round those captures
+        up. Sleep about half of the shortest active interval instead, clamped
+        to 0.1–10 s to bound the extra check load."""
+        try:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT MIN(interval_seconds) FROM jobs WHERE status = 'active'"
+                ).fetchone()
+            if row and row[0]:
+                return max(0.1, min(10.0, float(row[0]) / 2))
+        except Exception as e:
+            logger.debug(f"Could not read the shortest interval: {e}")
+        return 10.0
     
     def _hydrate_from_database(self):
         """Load all active/sleeping jobs and their schedules into memory on startup"""

@@ -259,6 +259,10 @@ def test_check_retention_throttles_to_one_sweep_per_day():
 
     def fake_spawn(now):
         started.append(now)
+        # Simulate the spawned sweep finishing right away: otherwise the
+        # in-progress guard (correctly) blocks every later call and masks the
+        # day-based throttle this test is actually about.
+        retention._sweep_in_progress = False
 
     retention._spawn_sweep_thread = fake_spawn
     retention._last_sweep_date = None

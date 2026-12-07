@@ -1624,7 +1624,7 @@ function renderJobScheduleSection(job) {
             <div class="form-row-wrap" style="gap: 1rem; align-items: flex-start;">
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>Capture Interval (s) *</label>
-                    <input type="number" id="edit_interval_seconds" class="form-control" value="${job.interval_seconds}" min="10" required style="width: 140px;">
+                    <input type="number" id="edit_interval_seconds" class="form-control" value="${job.interval_seconds}" min="0.1" step="0.1" required style="width: 140px;">
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>Timelapse FPS</label>
@@ -1685,15 +1685,6 @@ function renderJobAutoBuildSection(job) {
                             <option value="medium" ${(!job.auto_build_quality || job.auto_build_quality === 'medium') ? 'selected' : ''}>Medium</option>
                             <option value="high" ${job.auto_build_quality === 'high' ? 'selected' : ''}>High</option>
                             <option value="maximum" ${job.auto_build_quality === 'maximum' ? 'selected' : ''}>Maximum</option>
-                        </select>
-                    </div>
-                    <div class="form-group flex-1">
-                        <label>Resolution</label>
-                        <select id="edit_auto_build_resolution" class="form-control">
-                            <option value="3840x2160" ${job.auto_build_resolution === '3840x2160' ? 'selected' : ''}>4K (3840x2160)</option>
-                            <option value="1920x1080" ${(!job.auto_build_resolution || job.auto_build_resolution === '1920x1080') ? 'selected' : ''}>Full HD (1920x1080)</option>
-                            <option value="1280x720" ${job.auto_build_resolution === '1280x720' ? 'selected' : ''}>HD (1280x720)</option>
-                            <option value="640x480" ${job.auto_build_resolution === '640x480' ? 'selected' : ''}>SD (640x480)</option>
                         </select>
                     </div>
                 </div>
@@ -1831,22 +1822,6 @@ function initJobDetailPostRender(job, capturesData) {
         });
     }
     
-    // Add native resolution option to auto-build dropdown
-    if (job.capture_count > 0) {
-        fetch(`${API_BASE}/captures/job/${job.id}/time-range`).then(r => r.json()).then(tr => {
-            if (tr.native_resolution) {
-                const sel = document.getElementById('edit_auto_build_resolution');
-                if (sel && !sel.querySelector(`option[value="${tr.native_resolution}"]`)) {
-                    const opt = document.createElement('option');
-                    opt.value = tr.native_resolution;
-                    opt.textContent = `Native (${tr.native_resolution})`;
-                    sel.insertBefore(opt, sel.firstChild);
-                    if (job.auto_build_resolution === tr.native_resolution) sel.value = tr.native_resolution;
-                }
-            }
-        }).catch(() => {});
-    }
-    
     // Render tag picker with auto-save on toggle
     renderTagPicker('edit-job-tags', (job.tags || []).map(t => t.id), (tagIds) => {
         apiRequest(`/jobs/${job.id}`, { method: 'PATCH', body: { tag_ids: tagIds } })
@@ -1927,7 +1902,7 @@ async function createJob(event) {
         job_url: {},
         start_datetime: {},
         end_datetime: {},
-        interval_seconds: { parse: 'int' },
+        interval_seconds: { parse: 'float' },
         framerate: { parse: 'int' },
         warning_threshold: { parse: 'int' },
         naming_pattern: {},
@@ -1941,7 +1916,6 @@ async function createJob(event) {
         auto_build_time: {},
         auto_build_fps: { parse: 'int' },
         auto_build_quality: {},
-        auto_build_resolution: {},
         retention_days: { parse: 'int' }
     });
     
@@ -2011,8 +1985,12 @@ async function createJob(event) {
         auto_build_time: values.auto_build_enabled ? (values.auto_build_time || null) : null,
         auto_build_fps: values.auto_build_fps || 30,
         auto_build_quality: values.auto_build_quality || 'medium',
-        auto_build_resolution: values.auto_build_resolution || '1920x1080',
-        auto_build_text_overlay: values.auto_build_enabled ? JSON.stringify(readOverlayConfig('create-ab')) : null,
+        // Keep the overlay config even without auto-build: 'snapshots'/'both'
+        // targets bake into captures at capture time, independent of builds.
+        auto_build_text_overlay: (() => {
+            const cfg = readOverlayConfig('create-ab');
+            return cfg ? JSON.stringify(cfg) : null;
+        })(),
         capture_quality: values.capture_quality || 'maximum',
         capture_resolution: values.capture_resolution || 'native',
         retention_days: values.retention_days || 0,
@@ -2074,11 +2052,11 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_auto_build_time_time',
         'edit_auto_build_fps',
         'edit_auto_build_quality',
-        'edit_auto_build_resolution',
-'edit_retention_days',
+        'edit_retention_days',
         'edit_dashboard_enabled',
         'edit_snapshot_public',
         'edit-ab-overlay-enabled',
+        'edit-ab-overlay-target',
         'edit-ab-overlay-text',
         'edit-ab-overlay-font',
         'edit-ab-overlay-size',
@@ -2229,10 +2207,10 @@ async function updateJobUrl(jobId) {
 }
 
 async function updateJobInterval(jobId) {
-    const interval = parseInt(document.getElementById('edit_interval_seconds').value);
+    const interval = parseFloat(document.getElementById('edit_interval_seconds').value);
     
-    if (!interval || interval < 10) {
-        showNotification('Interval must be at least 10 seconds', 'error');
+    if (!interval || interval < 0.1) {
+        showNotification('Interval must be at least 0.1 seconds', 'error');
         return;
     }
     
@@ -2290,7 +2268,7 @@ function setRetentionDays(inputId, days) {
 
 async function saveJobChanges(jobId) {
     // Collect all form values
-    const interval = parseInt(document.getElementById('edit_interval_seconds').value);
+    const interval = parseFloat(document.getElementById('edit_interval_seconds').value);
     // URL may come from device picker or text input
     const editDeviceEl = document.getElementById('edit_device_path');
     const url = editDeviceEl ? editDeviceEl.value : document.getElementById('edit_url').value.trim();
@@ -2305,7 +2283,6 @@ async function saveJobChanges(jobId) {
     const autoBuildTime = (document.getElementById('edit_auto_build_time')?.value || '').trim();
     const autoBuildFps = parseInt(document.getElementById('edit_auto_build_fps').value) || 30;
     const autoBuildQuality = document.getElementById('edit_auto_build_quality').value;
-    const autoBuildResolution = document.getElementById('edit_auto_build_resolution').value;
     const captureQuality = document.getElementById('edit_capture_quality').value;
     const captureResolution = document.getElementById('edit_capture_resolution').value;
     const retentionDays = Math.max(0, parseInt(document.getElementById('edit_retention_days').value) || 0);
@@ -2316,8 +2293,8 @@ async function saveJobChanges(jobId) {
         return;
     }
     
-    if (!interval || interval < 10) {
-        showNotification('Interval must be at least 10 seconds', 'error');
+    if (!interval || interval < 0.1) {
+        showNotification('Interval must be at least 0.1 seconds', 'error');
         return;
     }
     
@@ -2363,7 +2340,6 @@ async function saveJobChanges(jobId) {
         auto_build_time: autoBuildEnabled ? (autoBuildTime || null) : null,
         auto_build_fps: autoBuildFps,
         auto_build_quality: autoBuildQuality,
-        auto_build_resolution: autoBuildResolution,
         auto_build_text_overlay: JSON.stringify(readOverlayConfig('edit-ab')),
         capture_quality: captureQuality,
         capture_resolution: captureResolution,
@@ -3508,6 +3484,9 @@ async function populateVideoFormFromJob(jobId, jobName) {
     // Show latest capture preview
     const previewImage = document.getElementById('builder-preview-image');
     const previewPlaceholder = document.getElementById('builder-preview-placeholder');
+    // (Re)mount the overlay section for this job: timelapse-target jobs get
+    // the overlay widget, snapshot-target jobs a note about baked overlays.
+    initBuildOverlayForJob(job);
     if (previewImage && latestCaptures.captures && latestCaptures.captures.length > 0) {
         const cap = latestCaptures.captures[0];
         const img = document.getElementById('job-preview-img');
@@ -3520,8 +3499,6 @@ async function populateVideoFormFromJob(jobId, jobName) {
         // Store capture_id for text overlay preview
         window._overlayPreviewCaptureId = cap.id;
         window._overlayJobName = jobName;
-        // Mount overlay widget now that we have a preview image
-        initBuildOverlay();
     }
     
     const captureCount = timeRange.count;
@@ -3543,19 +3520,6 @@ async function populateVideoFormFromJob(jobId, jobName) {
     document.getElementById('process_job_id').value = jobId;
     document.getElementById('video_name').value = `${jobName}_${timestamp}`;
     document.getElementById('video_framerate').value = job.framerate;
-    
-    // Add native resolution option if available
-    const resSelect = document.getElementById('video_resolution');
-    const existingNative = resSelect.querySelector('option[value^="native:"]');
-    if (existingNative) existingNative.remove();
-    if (timeRange.native_resolution) {
-        const nativeOpt = document.createElement('option');
-        nativeOpt.value = timeRange.native_resolution;
-        nativeOpt.textContent = `Native (${timeRange.native_resolution})`;
-        resSelect.insertBefore(nativeOpt, resSelect.firstChild);
-        resSelect.value = timeRange.native_resolution;
-        toggleCustomResolution();
-    }
     
     // Store capture count for duration calculation
     document.getElementById('video_framerate').setAttribute('data-capture-count', captureCount);
@@ -3725,23 +3689,6 @@ function debounce(func, wait) {
     };
 }
 
-function toggleCustomResolution() {
-    const resolutionSelect = document.getElementById('video_resolution');
-    const customResolutionDiv = document.getElementById('custom-resolution');
-    const customWidth = document.getElementById('custom_width');
-    const customHeight = document.getElementById('custom_height');
-    
-    if (resolutionSelect.value === 'custom') {
-        customResolutionDiv.style.display = 'flex';
-        customWidth.required = true;
-        customHeight.required = true;
-    } else {
-        customResolutionDiv.style.display = 'none';
-        customWidth.required = false;
-        customHeight.required = false;
-    }
-}
-
 // ─── Text Overlay Component ───
 // Reusable overlay widget: generateOverlayHTML(prefix) → readOverlayConfig(prefix)
 // Three instances: "build" (manual build modal), "create-ab" (create-job auto-build),
@@ -3771,8 +3718,22 @@ const OVERLAY_POSITIONS = [
 function generateOverlayHTML(prefix, opts = {}) {
     const label = opts.label || 'Add Text Overlay';
     const showPreview = opts.showPreview || false;
+    const showTarget = opts.showTarget || false;
     const onchangeAttr = opts.onchange ? ` onchange="${opts.onchange}"` : '';
     const inputEvent = opts.onchange ? ` oninput="${opts.onchange}" onchange="${opts.onchange}"` : '';
+    const hintText = showTarget
+        ? 'Choose where the overlay is rendered'
+        : 'Burn text into each frame during rendering';
+
+    const targetHtml = showTarget ? `
+                    <div style="display:flex; gap:0.5rem; align-items:center;">
+                        <label style="font-size:0.7rem; margin:0; white-space:nowrap;">Render into</label>
+                        <select id="${prefix}-overlay-target" class="form-control" style="flex:1;"${onchangeAttr}>
+                            <option value="timelapse">Timelapse build (burn during rendering)</option>
+                            <option value="snapshots">Snapshots (burn into the captures)</option>
+                            <option value="both">Both (keep clean + burned copies)</option>
+                        </select>
+                    </div>` : '';
 
     const gridBtns = OVERLAY_POSITIONS.map(p =>
         `<button type="button" class="pos-btn${p.pos === 'bottom-left' ? ' active' : ''}" data-pos="${p.pos}" title="${p.pos}">${p.icon}</button>`
@@ -3785,6 +3746,7 @@ function generateOverlayHTML(prefix, opts = {}) {
     const controlsHtml = `
             <div style="display:flex; gap:0.75rem; align-items:center;">
                 <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:0.35rem;">
+                    ${targetHtml}
                     <div style="display:flex; gap:0.5rem; align-items:flex-end;">
                         <div style="flex: 1 1 0; min-width:0;">
                             <label style="font-size:0.7rem; margin-bottom:2px; display:block;">Text</label>
@@ -3839,7 +3801,7 @@ function generateOverlayHTML(prefix, opts = {}) {
             <div style="display: flex; align-items: center; gap: 0.5rem;">
                 <input type="checkbox" id="${prefix}-overlay-enabled"${onchangeAttr}>
                 <span>${label}</span>
-                <small style="color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">Burn text into each frame during rendering</small>
+                <small style="color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">${hintText}</small>
             </div>
         </div>
         <div id="${prefix}-overlay-fields" class="toggle-fields disabled">
@@ -3909,6 +3871,7 @@ function readOverlayConfig(prefix) {
     if (!text.trim()) return null;
     const grid = document.getElementById(`${prefix}-overlay-grid`);
     const activeBtn = grid?.querySelector('.pos-btn.active');
+    const targetEl = document.getElementById(`${prefix}-overlay-target`);
     return {
         enabled: true,
         text,
@@ -3920,7 +3883,8 @@ function readOverlayConfig(prefix) {
         position: activeBtn?.dataset.pos || 'bottom-left',
         background: document.getElementById(`${prefix}-overlay-bg`)?.checked !== false,
         background_color: document.getElementById(`${prefix}-overlay-bg-color`)?.value || '#000000',
-        background_opacity: parseInt(document.getElementById(`${prefix}-overlay-bg-opacity`)?.value || '50') / 100
+        background_opacity: parseInt(document.getElementById(`${prefix}-overlay-bg-opacity`)?.value || '50') / 100,
+        ...(targetEl ? { target: targetEl.value } : {})
     };
 }
 
@@ -3948,6 +3912,7 @@ function writeOverlayConfig(prefix, config) {
     if (el('bg')) el('bg').checked = config.background !== false;
     if (el('bg-color')) el('bg-color').value = config.background_color || '#000000';
     if (el('bg-opacity')) el('bg-opacity').value = Math.round((config.background_opacity ?? 0.5) * 100);
+    if (el('target') && config.target) el('target').value = config.target;
     const opLabel = document.getElementById(`${prefix}-overlay-opacity-label`);
     if (opLabel) opLabel.textContent = Math.round((config.background_opacity ?? 0.5) * 100) + '%';
     // Set position
@@ -3983,6 +3948,39 @@ async function loadOverlayFonts() {
 }
 
 // ─── Build Modal Overlay (with live preview) ───
+
+/**
+ * Target of the job's persisted text overlay: 'timelapse' (default),
+ * 'snapshots' (baked into captures at capture time) or 'both'.
+ */
+function jobOverlayTarget(job) {
+    try {
+        const cfg = job.auto_build_text_overlay ? JSON.parse(job.auto_build_text_overlay) : null;
+        if (cfg && cfg.enabled && (cfg.target === 'snapshots' || cfg.target === 'both')) {
+            return cfg.target;
+        }
+    } catch (e) { /* ignore invalid config */ }
+    return 'timelapse';
+}
+
+function initBuildOverlayForJob(job) {
+    const target = jobOverlayTarget(job);
+    if (target !== 'timelapse') {
+        // The overlay is already (or also) baked into the snapshots — the
+        // per-build overlay widget would double-stamp, so replace it with a
+        // note explaining what this build will produce.
+        resetOverlayPreview();
+        const container = document.getElementById('build-overlay-container');
+        if (container) {
+            const message = target === 'both'
+                ? 'This job bakes the text overlay into snapshot variants. The build will create two videos: one with the overlay and one without.'
+                : 'The text overlay is already baked into this job\u2019s snapshots. The video will be rendered from them as-is.';
+            container.innerHTML = `<div class="info-box" style="margin-top:0.5rem;">${message}</div>`;
+        }
+        return;
+    }
+    initBuildOverlay();
+}
 
 function initBuildOverlay() {
     mountOverlayWidget('build-overlay-container', 'build', {
@@ -4052,6 +4050,7 @@ function initCreateJobOverlay() {
     mountOverlayWidget('create-ab-overlay-container', 'create-ab', {
         label: 'Add Text Overlay',
         showPreview: true,
+        showTarget: true,
         onchange: '_createAbOverlayChanged()',
         onToggle: (enabled) => { if (enabled) fetchOverlayPreviewFromUrl('create-ab'); },
         onChange: () => triggerCreatePreview(),
@@ -4073,6 +4072,7 @@ function initEditJobOverlay(job) {
     mountOverlayWidget('edit-ab-overlay-container', 'edit-ab', {
         label: 'Add Text Overlay',
         showPreview: true,
+        showTarget: true,
         onchange: '_editAbOverlayChanged()',
         onToggle: (enabled) => { if (enabled) triggerEditPreview(); },
         onChange: () => triggerEditPreview(),
@@ -4256,14 +4256,6 @@ async function processVideo(event) {
     event.preventDefault();
     
     const useRange = document.getElementById('use_range').checked;
-    let resolution = document.getElementById('video_resolution').value;
-    
-    // Handle custom resolution
-    if (resolution === 'custom') {
-        const width = document.getElementById('custom_width').value;
-        const height = document.getElementById('custom_height').value;
-        resolution = `${width}x${height}`;
-    }
     
     const framerate = parseInt(document.getElementById('video_framerate').value);
     
@@ -4276,7 +4268,9 @@ async function processVideo(event) {
     const formData = {
         job_id: parseInt(document.getElementById('process_job_id').value),
         name: document.getElementById('video_name').value,
-        resolution: resolution,
+        // Videos always keep the source aspect ratio; the backend renders in
+        // the captures' native size and never distorts.
+        resolution: 'native',
         framerate: framerate,
         quality: document.getElementById('video_quality').value,
         start_time: useRange ? datetimeLocalToISO(document.getElementById('video_start_datetime').value) : null,
@@ -5114,7 +5108,6 @@ async function duplicateJob(jobId) {
             document.getElementById('auto_build_interval_hours').value = job.auto_build_interval_hours || 168;
             document.getElementById('auto_build_fps').value = job.auto_build_fps || 30;
             document.getElementById('auto_build_quality').value = job.auto_build_quality || 'medium';
-            document.getElementById('auto_build_resolution').value = job.auto_build_resolution || '1920x1080';
             
             // Copy daily build time (time picker writes through to the hidden field)
             if (job.auto_build_time) {
@@ -5298,7 +5291,7 @@ function calculateAndDisplayDuration(options) {
     
     const startDate = document.getElementById(startDateId)?.value;
     const endDate = document.getElementById(endDateId)?.value;
-    const interval = parseInt(document.getElementById(intervalId)?.value);
+    const interval = parseFloat(document.getElementById(intervalId)?.value);
     const framerate = parseInt(document.getElementById(framerateId)?.value) || 30;
     const timeWindowEnabled = document.getElementById(timeWindowEnabledId)?.checked || false;
     const timeWindowStart = document.getElementById(timeWindowStartId)?.value;

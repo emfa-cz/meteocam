@@ -9,7 +9,7 @@ from typing import Dict, List, Any
 from PIL import Image
 from ..database import get_db, dict_from_row
 from ..utils import get_now, to_iso, ensure_timezone_aware
-from ..helpers.file_helpers import resolve_capture_path, make_relative, validate_path_within
+from ..helpers.file_helpers import resolve_capture_path, make_relative, validate_path_within, overlay_companion_path
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,9 @@ def scan_job_files(job_id: int) -> Dict[str, Any]:
             capture_dict = dict_from_row(capture)
             abs_file_path = resolve_capture_path(capture_dict['file_path'])
             known_files.add(abs_file_path)
+            # Overlay-baked twins ("..._overlay.jpg", overlay target "both")
+            # belong to a known capture — never report them as orphans.
+            known_files.add(overlay_companion_path(abs_file_path))
             
             if not os.path.exists(abs_file_path):
                 missing_files.append({

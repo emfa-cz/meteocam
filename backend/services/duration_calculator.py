@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 def calculate_captures_in_time_range(
     start: datetime,
     end: datetime,
-    interval_seconds: int,
+    interval_seconds: float,
     time_window_enabled: bool,
     time_window_start: Optional[str] = None,
     time_window_end: Optional[str] = None

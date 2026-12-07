@@ -1,0 +1,128 @@
+"""Auto-build variants for the three text-overlay render targets.
+
+- 'timelapse': one video, overlay burned in during the build
+- 'snapshots': one video, rendered from the captures as-is
+- 'both': two videos — clean, and from the overlay-baked twins
+"""
+import json
+from datetime import timedelta
+
+from backend.database import get_db
+from backend.services import auto_builder
+from backend.utils import get_now, to_iso
+
+from conftest import insert_job
+
+
+def _setup_job(overlay_target, now):
+    with get_db() as conn:
+        job_id = insert_job(conn, capture_path="1_overlayjob")
+        cursor = conn.cursor()
+        overlay = {"enabled": True, "text": "x {job_name}"}
+        if overlay_target is not None:
+            overlay["target"] = overlay_target
+        cursor.execute(
+            """
+            UPDATE jobs
+            SET auto_build_enabled = 1, last_auto_build_at = ?, capture_count = 1,
+                auto_build_text_overlay = ?,
+                auto_build_fps = 30, auto_build_quality = 'medium'
+            WHERE id = ?
+            """,
+            (to_iso(now - timedelta(hours=1)), json.dumps(overlay), job_id),
+        )
+        cursor.execute(
+            "INSERT INTO captures (job_id, file_path, file_size, captured_at) VALUES (?, ?, 1, ?)",
+            (job_id, "1_overlayjob/a.jpg", to_iso(now - timedelta(minutes=30))),
+        )
+        conn.commit()
+        job = dict(cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+    return job
+
+
+def _run_with_fake_processor(monkeypatch, job, now):
+    """Run the auto-build with process_video replaced: records the calls and
+    immediately marks each created video row as completed."""
+    calls = []
+
+    def fake_process(video_id, job_dict, resolution, framerate, quality,
+                     start_capture_id, end_capture_id, start_time, end_time,
+                     output_path, text_overlay=None, use_snapshot_overlays=False):
+        calls.append({
+            "video_id": video_id,
+            "resolution": resolution,
+            "text_overlay": text_overlay,
+            "use_snapshot_overlays": use_snapshot_overlays,
+        })
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE processed_videos SET status = 'completed' WHERE id = ?",
+                (video_id,),
+            )
+
+    monkeypatch.setattr(auto_builder, "process_video", fake_process)
+    auto_builder._run_auto_build(job, now)
+    return calls
+
+
+def _video_rows(job_id):
+    with get_db() as conn:
+        cursor = conn.cursor()
+        return [
+            dict(row) for row in cursor.execute(
+                "SELECT name, status FROM processed_videos WHERE job_id = ? ORDER BY id",
+                (job_id,),
+            ).fetchall()
+        ]
+
+
+def test_timelapse_target_burns_overlay_during_build(isolated_db, captures_base, videos_base, monkeypatch):
+    now = get_now()
+    job = _setup_job("timelapse", now)
+
+    calls = _run_with_fake_processor(monkeypatch, job, now)
+
+    assert len(calls) == 1
+    assert calls[0]["resolution"] == "native"
+    assert calls[0]["use_snapshot_overlays"] is False
+    assert calls[0]["text_overlay"] is not None
+
+    rows = _video_rows(job["id"])
+    assert len(rows) == 1
+    assert rows[0]["status"] == "completed"
+    assert not rows[0]["name"].endswith("_overlay")
+
+
+def test_snapshots_target_renders_captures_as_is(isolated_db, captures_base, videos_base, monkeypatch):
+    now = get_now()
+    job = _setup_job("snapshots", now)
+
+    calls = _run_with_fake_processor(monkeypatch, job, now)
+
+    assert len(calls) == 1
+    # Nothing re-rendered: the capture files already contain the overlay.
+    assert calls[0]["text_overlay"] is None
+    assert calls[0]["use_snapshot_overlays"] is False
+
+    rows = _video_rows(job["id"])
+    assert len(rows) == 1
+    assert rows[0]["status"] == "completed"
+
+
+def test_both_target_creates_clean_and_overlay_videos(isolated_db, captures_base, videos_base, monkeypatch):
+    now = get_now()
+    job = _setup_job("both", now)
+
+    calls = _run_with_fake_processor(monkeypatch, job, now)
+
+    assert len(calls) == 2
+    assert calls[0]["use_snapshot_overlays"] is False
+    assert calls[1]["use_snapshot_overlays"] is True
+    assert all(c["text_overlay"] is None for c in calls)
+    assert all(c["resolution"] == "native" for c in calls)
+
+    rows = _video_rows(job["id"])
+    assert len(rows) == 2
+    assert not rows[0]["name"].endswith("_overlay")
+    assert rows[1]["name"].endswith("_overlay")
+    assert all(r["status"] == "completed" for r in rows)

@@ -3,6 +3,7 @@ Text overlay service — renders text overlays on timelapse frames using PIL.
 Supports per-frame dynamic variables and 9-position grid placement.
 """
 import os
+import json
 import logging
 from typing import Dict, Any, Optional, Tuple
 from io import BytesIO
@@ -36,6 +37,66 @@ FONT_MAP = {
 
 # 9-position grid padding (percentage of image dimension)
 PADDING_PERCENT = 0.02
+
+# Where the overlay is rendered. Stored inside the job's
+# `auto_build_text_overlay` JSON as "target"; a missing/unknown value means
+# "timelapse", the historical behavior (burn during the video build only).
+OVERLAY_TARGETS = ('timelapse', 'snapshots', 'both')
+
+
+def job_overlay_config(job: dict) -> Optional[Dict[str, Any]]:
+    """Return a job's enabled overlay config, or None.
+
+    `auto_build_text_overlay` is stored as a JSON string on the job row.
+    """
+    raw = job.get('auto_build_text_overlay')
+    if not raw:
+        return None
+    try:
+        config = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(config, dict) or not config.get('enabled'):
+        return None
+    if not str(config.get('text') or '').strip():
+        return None
+    return config
+
+
+def overlay_target(config: Optional[Dict[str, Any]]) -> str:
+    """Where the overlay should be rendered; defaults to 'timelapse'."""
+    if not config:
+        return 'timelapse'
+    target = config.get('target')
+    return target if target in OVERLAY_TARGETS else 'timelapse'
+
+
+def bake_overlay_to_file(
+    image_path: str,
+    config: Dict[str, Any],
+    variables: Optional[Dict[str, str]] = None,
+    output_path: Optional[str] = None,
+) -> Optional[str]:
+    """Render the overlay onto an image file and save the result as JPEG.
+
+    Used to burn the overlay into snapshots at capture time. Writes back to
+    `image_path` when `output_path` is None; otherwise writes the overlaid
+    copy to `output_path` and leaves the original untouched. Returns the
+    saved path, or None when the overlay config is disabled/empty.
+    """
+    if not config or not config.get('enabled') or not config.get('text'):
+        return None
+
+    out_path = output_path or image_path
+    with Image.open(image_path) as img:
+        result = render_overlay(img, config, variables)
+
+    if result.mode == 'RGBA':
+        bg = Image.new('RGB', result.size, (0, 0, 0))
+        bg.paste(result, mask=result.split()[3])
+        result = bg
+    result.save(out_path, format='JPEG', quality=95)
+    return out_path
 
 
 def get_available_fonts() -> list[dict]:

@@ -3,10 +3,11 @@ Video processing service - builds timelapse videos from captured images
 """
 import subprocess
 import os
+import re
 import selectors
 import tempfile
 import threading
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 import logging
 
 from .. import config
@@ -30,6 +31,41 @@ def _ffmpeg_concat_escape(path: str) -> str:
     return path.replace("'", "'\\''")
 
 
+_RESOLUTION_RE = re.compile(r'^\d+x\d+$')
+
+
+def _scale_filter(resolution: Optional[str]) -> Optional[str]:
+    """Build the ffmpeg `-vf` value for the requested output size.
+
+    'native' (and empty) means no filter at all: the video keeps the frames'
+    own dimensions. A concrete WxH fits the frames inside that box while
+    preserving the aspect ratio (never stretching), with a second pass that
+    forces even dimensions for yuv420p/x264.
+
+    Raises ValueError for a malformed size.
+    """
+    if not resolution or resolution == 'native':
+        return None
+    if not _RESOLUTION_RE.match(resolution):
+        raise ValueError(f"Invalid resolution format: {resolution}")
+    width, height = resolution.split('x')
+    return (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    )
+
+
+def _probe_image_size(file_path: str) -> Optional[Tuple[int, int]]:
+    """(width, height) of a capture image, or None when it can't be read."""
+    try:
+        from PIL import Image
+        from ..helpers.file_helpers import resolve_capture_path
+        with Image.open(resolve_capture_path(file_path)) as img:
+            return img.width, img.height
+    except Exception:
+        return None
+
+
 def process_video(
     video_id: int,
     job_dict: Dict[str, Any],
@@ -41,7 +77,8 @@ def process_video(
     start_time: Optional[str],
     end_time: Optional[str],
     output_path: str,
-    text_overlay: Optional[Dict[str, Any]] = None
+    text_overlay: Optional[Dict[str, Any]] = None,
+    use_snapshot_overlays: bool = False
 ):
     """
     Process a timelapse video from captured images
@@ -49,7 +86,8 @@ def process_video(
     Args:
         video_id: ID of the video record in database
         job_dict: Job configuration
-        resolution: Output resolution (e.g., "1920x1080")
+        resolution: Output resolution ("native" keeps the frames' own size; a
+            WxH string fits the video inside that box without distorting)
         framerate: Output framerate
         quality: Quality setting (low, medium, high, maximum)
         start_capture_id: First capture to include (optional, for backward compatibility)
@@ -57,6 +95,9 @@ def process_video(
         start_time: Start timestamp for captures (optional)
         end_time: End timestamp for captures (optional)
         output_path: Path to save the output video
+        use_snapshot_overlays: Build from the overlay-baked twins of the
+            captures (falling back to the clean file where no twin exists)
+            instead of applying `text_overlay` during this build.
     """
     try:
         logger.info(f"Starting video processing for video_id={video_id}")
@@ -117,7 +158,23 @@ def process_video(
         import tempfile
         
         overlay_dir = None
-        use_overlay = text_overlay and text_overlay.get('enabled') and text_overlay.get('text')
+        # Snapshot overlays are already burned into the files on disk, so this
+        # build only has to pick the right file per capture — never re-render.
+        use_overlay = (
+            not use_snapshot_overlays
+            and text_overlay and text_overlay.get('enabled') and text_overlay.get('text')
+        )
+
+        # 'native' output: probe the first frame so the video record reports
+        # its real dimensions instead of the placeholder value.
+        if not resolution or resolution == 'native':
+            size = _probe_image_size(captures[0][2])  # capture[2] is file_path
+            if size:
+                with get_db() as conn:
+                    conn.execute(
+                        "UPDATE processed_videos SET resolution = ? WHERE id = ?",
+                        (f"{size[0]}x{size[1]}", video_id),
+                    )
         
         if use_overlay:
             # Process frames with text overlay using PIL
@@ -151,9 +208,16 @@ def process_video(
                     f.write(f"file '{_ffmpeg_concat_escape(path)}'\n")
                     f.write(f"duration {1/framerate}\n")
             else:
-                from ..helpers.file_helpers import resolve_capture_path
+                from ..helpers.file_helpers import resolve_capture_path, overlay_companion_path
                 for capture in captures:
                     abs_fp = resolve_capture_path(capture[2])  # capture[2] is file_path
+                    if use_snapshot_overlays:
+                        # Prefer the overlay-baked twin; fall back to the clean
+                        # capture (e.g. frames captured before the job switched
+                        # to a snapshot-overlay target).
+                        twin = overlay_companion_path(abs_fp)
+                        if os.path.exists(twin):
+                            abs_fp = twin
                     f.write(f"file '{_ffmpeg_concat_escape(abs_fp)}'\n")
                     f.write(f"duration {1/framerate}\n")
         
@@ -177,7 +241,11 @@ def process_video(
                 '-f', 'concat',
                 '-safe', '0',
                 '-i', list_file,
-                '-vf', f'scale={resolution}',
+            ]
+            scale_filter = _scale_filter(resolution)
+            if scale_filter:
+                cmd += ['-vf', scale_filter]
+            cmd += [
                 '-r', str(framerate),
                 '-c:v', 'libx264',
                 '-crf', crf,

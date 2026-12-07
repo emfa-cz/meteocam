@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, BackgroundTasks, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from typing import List, Optional
+import json
 import os
 import logging
 
@@ -23,7 +24,13 @@ logger = logging.getLogger(__name__)
 
 @router.post("/", response_model=VideoResponse, status_code=201)
 async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
-    """Create a new processed video from captures"""
+    """Create a new processed video from captures.
+
+    The job's overlay render target decides how overlays are handled:
+    - 'timelapse' (default): burn the requested overlay into this build
+    - 'snapshots': the captures already contain the overlay — render as-is
+    - 'both': create two videos — one clean, one from the overlay-baked twins
+    """
     with get_db() as conn:
         cursor = conn.cursor()
         
@@ -34,69 +41,87 @@ async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
         
         # Always use the global timelapses path from settings
         from ..services.import_service import get_timelapses_path
+        from ..services.text_overlay import job_overlay_config, overlay_target
         videos_path = get_timelapses_path()
         
         sanitized_job = sanitize_directory_name(job_dict['name'])
         sanitized_video = sanitize_directory_name(video.name)
         if not sanitized_video:
             raise HTTPException(status_code=400, detail="Video name contains only invalid characters")
-        
-        # Insert with placeholder path to get the video ID
+
+        overlay_cfg = job_overlay_config(job_dict)
+        target = overlay_target(overlay_cfg) if overlay_cfg else None
+
+        if target in ('snapshots', 'both'):
+            # The overlay lives in the captures themselves, not in this build.
+            requested_overlay = None
+        else:
+            requested_overlay = video.text_overlay.model_dump() if video.text_overlay else None
+
+        variants = [(sanitized_video, False, requested_overlay)]
+        if target == 'both':
+            overlay_name = sanitize_directory_name(f"{video.name}_overlay") or f"{sanitized_video}_overlay"
+            variants.append((overlay_name, True, None))
+
         now = to_iso(get_now())
-        cursor.execute("""
-            INSERT INTO processed_videos (
-                job_id, job_name, name, file_path, file_size, resolution,
-                framerate, quality, start_capture_id, end_capture_id,
-                start_time, end_time, total_frames, duration_seconds, status,
-                text_overlay, created_at
-            ) VALUES (?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'processing', ?, ?)
-        """, (
-            video.job_id, job_dict['name'], video.name, video.resolution,
-            video.framerate, video.quality, video.start_capture_id,
-            video.end_capture_id, video.start_time, video.end_time,
-            video.text_overlay.model_dump_json() if video.text_overlay else None,
-            now
-        ))
+        created_ids = []
+        for variant_name, use_snapshot_overlays, variant_overlay in variants:
+            # Insert with placeholder path to get the video ID
+            cursor.execute("""
+                INSERT INTO processed_videos (
+                    job_id, job_name, name, file_path, file_size, resolution,
+                    framerate, quality, start_capture_id, end_capture_id,
+                    start_time, end_time, total_frames, duration_seconds, status,
+                    text_overlay, created_at
+                ) VALUES (?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'processing', ?, ?)
+            """, (
+                video.job_id, job_dict['name'], variant_name, video.resolution,
+                video.framerate, video.quality, video.start_capture_id,
+                video.end_capture_id, video.start_time, video.end_time,
+                json.dumps(variant_overlay) if variant_overlay else None,
+                now
+            ))
+            
+            video_id = cursor.lastrowid
+            
+            # Create folder structure: {job_id}_{job_name}/{video_id}_{video_name}/
+            job_folder = f"{video.job_id}_{sanitized_job}"
+            video_folder = f"{video_id}_{variant_name}"
+            video_dir = os.path.join(videos_path, job_folder, video_folder)
+            os.makedirs(video_dir, exist_ok=True)
+            
+            output_path = os.path.join(video_dir, f"{variant_name}.mp4")
+            rel_output = make_relative(output_path, videos_path)
+            cursor.execute(
+                "UPDATE processed_videos SET file_path = ? WHERE id = ?",
+                (rel_output, video_id)
+            )
+            
+            # Set tags if provided
+            if video.tag_ids:
+                set_video_tags(cursor, video_id, video.tag_ids)
+            
+            logger.info(f"Started video processing for job '{job_dict['name']}' (ID: {video.job_id}) - Video: {variant_name}, Resolution: {video.resolution}, FPS: {video.framerate}")
+            
+            # Start video processing in background
+            background_tasks.add_task(
+                process_video,
+                video_id=video_id,
+                job_dict=job_dict,
+                resolution=video.resolution,
+                framerate=video.framerate,
+                quality=video.quality,
+                start_capture_id=video.start_capture_id,
+                end_capture_id=video.end_capture_id,
+                start_time=video.start_time,
+                end_time=video.end_time,
+                output_path=output_path,
+                text_overlay=variant_overlay,
+                use_snapshot_overlays=use_snapshot_overlays
+            )
+            created_ids.append(video_id)
         
-        video_id = cursor.lastrowid
-        
-        # Create folder structure: {job_id}_{job_name}/{video_id}_{video_name}/
-        job_folder = f"{video.job_id}_{sanitized_job}"
-        video_folder = f"{video_id}_{sanitized_video}"
-        video_dir = os.path.join(videos_path, job_folder, video_folder)
-        os.makedirs(video_dir, exist_ok=True)
-        
-        output_path = os.path.join(video_dir, f"{sanitized_video}.mp4")
-        rel_output = make_relative(output_path, videos_path)
-        cursor.execute(
-            "UPDATE processed_videos SET file_path = ? WHERE id = ?",
-            (rel_output, video_id)
-        )
-        
-        # Set tags if provided
-        if video.tag_ids:
-            set_video_tags(cursor, video_id, video.tag_ids)
-        
-        logger.info(f"Started video processing for job '{job_dict['name']}' (ID: {video.job_id}) - Video: {video.name}, Resolution: {video.resolution}, FPS: {video.framerate}")
-        
-        # Start video processing in background
-        text_overlay_dict = video.text_overlay.model_dump() if video.text_overlay else None
-        background_tasks.add_task(
-            process_video,
-            video_id=video_id,
-            job_dict=job_dict,
-            resolution=video.resolution,
-            framerate=video.framerate,
-            quality=video.quality,
-            start_capture_id=video.start_capture_id,
-            end_capture_id=video.end_capture_id,
-            start_time=video.start_time,
-            end_time=video.end_time,
-            output_path=output_path,
-            text_overlay=text_overlay_dict
-        )
-        
-        cursor.execute("SELECT * FROM processed_videos WHERE id = ?", (video_id,))
+        cursor.execute("SELECT * FROM processed_videos WHERE id = ?", (created_ids[0],))
         return dict_from_row(cursor.fetchone())
 
 

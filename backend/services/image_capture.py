@@ -11,7 +11,7 @@ from ..database import get_db
 from .. import config
 from ..utils import get_now, to_iso
 from .thumbnail_generator import generate_thumbnail
-from ..helpers.file_helpers import resolve_capture_path, make_relative
+from ..helpers.file_helpers import resolve_capture_path, make_relative, overlay_companion_path
 from ..helpers.template_vars import build_datetime_vars
 from ..helpers.url_helpers import redact_url_credentials, scrub_credentials_from_text
 
@@ -104,6 +104,11 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
             success, error_msg = _capture_http(job['url'], output_path, quality, resolution)
         
         if success and os.path.exists(output_path):
+            # Optionally burn the text overlay into the capture itself before
+            # the size/thumbnail/DB work, so 'snapshots' mode stores (and
+            # thumbnails) the overlaid frame.
+            _maybe_bake_overlay(job, output_path, now, count_val)
+
             file_size = os.path.getsize(output_path)
             
             # Detect and persist native source dimensions on first capture
@@ -157,6 +162,41 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
     except Exception as e:
         logger.error(f"Error capturing image for job {job['id']}: {e}")
         return False, f"Exception: {str(e)}"
+
+
+def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number: int) -> None:
+    """Burn the job's text overlay into the snapshot, when configured to.
+
+    Overlay target "snapshots" overwrites the capture in place; "both" keeps
+    the clean capture and writes an overlaid twin created by
+    `overlay_companion_path`. "timelapse" (the default) does nothing here —
+    the overlay is applied during the video build instead.
+
+    Baking failures must never fail the capture, so everything is guarded.
+    """
+    try:
+        from .text_overlay import job_overlay_config, overlay_target, bake_overlay_to_file
+        config = job_overlay_config(job)
+        if not config:
+            return
+        target = overlay_target(config)
+        if target not in ('snapshots', 'both'):
+            return
+
+        output = overlay_companion_path(output_path) if target == 'both' else None
+        # `{total_frames}` is only known once a build runs; for a baked
+        # snapshot it shows the count at capture time (frames so far).
+        variables = {
+            'job_name': job['name'],
+            'frame': str(frame_number),
+            'total_frames': str(frame_number),
+        }
+        variables.update(build_datetime_vars(now))
+
+        bake_overlay_to_file(output_path, config, variables, output_path=output)
+        logger.info(f"Baked text overlay into capture ({target}): {output or output_path}")
+    except Exception as e:
+        logger.warning(f"Failed to bake text overlay into {output_path}: {e}")
 
 
 def _capture_rtsp(url: str, output_path: str, quality: str = 'maximum', resolution: str = 'native') -> tuple[bool, Optional[str]]:

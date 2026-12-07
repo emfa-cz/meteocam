@@ -3,7 +3,6 @@ Auto-build service — automatically generates timelapse videos on a schedule
 """
 import os
 import re
-import json
 import logging
 import threading
 from datetime import datetime, timedelta
@@ -14,6 +13,7 @@ from ..utils import get_now, to_iso, parse_iso
 from .video_processor import process_video
 from .event_service import add_event
 from .job_state import parse_time_string
+from .text_overlay import job_overlay_config, overlay_target
 from .webhook import send_webhook_event
 
 logger = logging.getLogger(__name__)
@@ -171,73 +171,97 @@ def _run_auto_build(job: dict, now: datetime):
 
         date_str = now.strftime("%Y%m%d_%H%M%S")
         sanitized_name = re.sub(r'[^\w\s-]', '', job_name).strip()
-        video_name = f"{sanitized_name}_auto_{date_str}"
 
         from .import_service import get_timelapses_path
         from ..helpers.file_helpers import make_relative
         videos_path = get_timelapses_path()
         job_folder = f"{job_id}_{sanitized_name}"
 
+        # The job's overlay render target decides how this build treats text:
+        # - 'timelapse' (default): burn the overlay during the build — one video
+        # - 'snapshots': captures already contain the overlay — render as-is
+        # - 'both': two videos — clean, and one from the overlay-baked twins
+        overlay_cfg = job_overlay_config(dict(job))
+        target = overlay_target(overlay_cfg) if overlay_cfg else None
+
+        base_name = f"{sanitized_name}_auto_{date_str}"
+        variants = [(base_name, False, overlay_cfg)]
+        if overlay_cfg and target == 'both':
+            variants = [
+                (base_name, False, None),
+                (f"{base_name}_overlay", True, None),
+            ]
+        elif overlay_cfg and target == 'snapshots':
+            variants = [(base_name, False, None)]
+
         # Insert with placeholder path to get the video ID
         now_str = to_iso(now)
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO processed_videos (
-                    job_id, job_name, name, file_path, file_size, resolution,
-                    framerate, quality, start_time, end_time,
-                    total_frames, duration_seconds, status, build_source, created_at
-                ) VALUES (?, ?, ?, '', 0, ?, ?, ?, ?, ?, 0, 0, 'processing', 'auto', ?)
-            """, (
-                job_id, job_name, video_name,
-                job.get('auto_build_resolution', '1920x1080'),
-                job.get('auto_build_fps', 30),
-                job.get('auto_build_quality', 'medium'),
-                start_time,
-                now_str,
-                now_str
-            ))
-            video_id = cursor.lastrowid
+        video_ids = []
+        for variant_name, use_snapshot_overlays, variant_overlay in variants:
+            with get_db() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    INSERT INTO processed_videos (
+                        job_id, job_name, name, file_path, file_size, resolution,
+                        framerate, quality, start_time, end_time,
+                        total_frames, duration_seconds, status, build_source, created_at
+                    ) VALUES (?, ?, ?, '', 0, ?, ?, ?, ?, ?, 0, 0, 'processing', 'auto', ?)
+                """, (
+                    job_id, job_name, variant_name,
+                    'native',
+                    job.get('auto_build_fps', 30),
+                    job.get('auto_build_quality', 'medium'),
+                    start_time,
+                    now_str,
+                    now_str
+                ))
+                video_id = cursor.lastrowid
 
-            # Create folder: {job_id}_{job_name}/{video_id}_{video_name}/
-            video_folder = f"{video_id}_{video_name}"
-            video_dir = os.path.join(videos_path, job_folder, video_folder)
-            os.makedirs(video_dir, exist_ok=True)
-            output_path = os.path.join(video_dir, f"{video_name}.mp4")
-            rel_output = make_relative(output_path, videos_path)
-            cursor.execute(
-                "UPDATE processed_videos SET file_path = ? WHERE id = ?",
-                (rel_output, video_id)
+                # Create folder: {job_id}_{job_name}/{video_id}_{video_name}/
+                video_folder = f"{video_id}_{variant_name}"
+                video_dir = os.path.join(videos_path, job_folder, video_folder)
+                os.makedirs(video_dir, exist_ok=True)
+                output_path = os.path.join(video_dir, f"{variant_name}.mp4")
+                rel_output = make_relative(output_path, videos_path)
+                cursor.execute(
+                    "UPDATE processed_videos SET file_path = ? WHERE id = ?",
+                    (rel_output, video_id)
+                )
+            video_ids.append(video_id)
+
+            process_video(
+                video_id=video_id,
+                job_dict=dict(job),
+                resolution='native',
+                framerate=job.get('auto_build_fps', 30),
+                quality=job.get('auto_build_quality', 'medium'),
+                start_capture_id=None,
+                end_capture_id=None,
+                start_time=start_time,
+                end_time=now_str,
+                output_path=output_path,
+                text_overlay=variant_overlay,
+                use_snapshot_overlays=use_snapshot_overlays,
             )
 
-        process_video(
-            video_id=video_id,
-            job_dict=dict(job),
-            resolution=job.get('auto_build_resolution', '1920x1080'),
-            framerate=job.get('auto_build_fps', 30),
-            quality=job.get('auto_build_quality', 'medium'),
-            start_capture_id=None,
-            end_capture_id=None,
-            start_time=start_time,
-            end_time=now_str,
-            output_path=output_path,
-            text_overlay=json.loads(job['auto_build_text_overlay']) if job.get('auto_build_text_overlay') else None
-        )
-
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT status FROM processed_videos WHERE id = ?", (video_id,))
-            row = cursor.fetchone()
-            video_status = row[0] if row else 'failed'
+            placeholders = ','.join('?' for _ in video_ids)
+            cursor.execute(
+                f"SELECT id, status FROM processed_videos WHERE id IN ({placeholders})",
+                video_ids
+            )
+            statuses = {row[0]: row[1] for row in cursor.fetchall()}
 
-        if video_status == 'completed':
+        failed_ids = [vid for vid in video_ids if statuses.get(vid) != 'completed']
+        if not failed_ids:
             success = True
-            logger.info(f"Auto-build completed for job {job_id} ({job_name}): video_id={video_id}")
+            logger.info(f"Auto-build completed for job {job_id} ({job_name}): video_ids={video_ids}")
             send_webhook_event('auto_build_complete', job_name, job_id)
-            add_event(f"Auto-build completed for '{job_name}'", "video", {"job_id": job_id, "video_id": video_id})
+            add_event(f"Auto-build completed for '{job_name}'", "video", {"job_id": job_id, "video_ids": video_ids})
         else:
-            logger.warning(f"Auto-build failed for job {job_id} ({job_name}): video status={video_status}")
-            add_event(f"Auto-build failed for '{job_name}'", "video", {"job_id": job_id})
+            logger.warning(f"Auto-build failed for job {job_id} ({job_name}): failed video_ids={failed_ids}")
+            add_event(f"Auto-build failed for '{job_name}'", "video", {"job_id": job_id, "video_ids": failed_ids})
 
     except Exception as e:
         logger.error(f"Auto-build error for job {job_id} ({job_name}): {e}", exc_info=True)

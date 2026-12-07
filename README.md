@@ -58,7 +58,7 @@ Meteocam runs as a single Docker container with a built-in web interface. No ext
 
 ### Video Building
 
-- Build timelapse videos from any capture range with adjustable resolution, framerate, and quality
+- Build timelapse videos from any capture range with adjustable framerate and quality, rendered in the captures' native resolution
 - Text overlay with dynamic variables (job name, timestamp, frame count, etc.) and live preview
 - Automated builds on configurable intervals, or pinned to a specific time of day (e.g. every night at 23:15)
 - Automatic snapshot retention — delete captures older than a set number of days to bound disk usage
@@ -511,7 +511,13 @@ Configure the default pattern in **Settings → Default Naming Pattern**, or ove
 
 ### Text Overlay Examples
 
-Enable text overlay when building a timelapse video. Each variable is resolved per-frame using that frame's capture timestamp.
+Text overlay has a per-job **render target**:
+
+- **Timelapse build** (default): the overlay is burned into the video while it renders; snapshots stay clean.
+- **Snapshots:** the overlay is burned into every captured image; timelapse builds use those images as-is.
+- **Both:** every capture is kept twice — clean and overlay-baked (`..._overlay.jpg`) — and each build produces two videos, with and without the overlay.
+
+Each variable is resolved using that frame's capture timestamp.
 
 - **Date stamp:** `{job_name} - {date} {time}` → `MyJob - 2026-03-19 23:14:00`
 - **Frame counter:** `Frame {frame} of {total_frames}` → `Frame 1 of 500`
@@ -600,11 +606,15 @@ curl -X POST http://localhost:8080/api/videos/ \
     "name": "January Timelapse",
     "framerate": 30,
     "quality": "high",
-    "resolution": "1920x1080",
+    "resolution": "native",
     "start_time": "2026-01-01T00:00:00",
     "end_time": "2026-01-31T23:59:59"
   }'
 ```
+
+`"resolution": "native"` (the default) renders at the captures' own size, so the
+video keeps the camera's aspect ratio. A `WxH` value fits the video inside that
+box without stretching.
 
 **Example: Enable a nightly auto-build and 3-day snapshot retention**
 
@@ -615,7 +625,6 @@ curl -X PATCH http://localhost:8080/api/jobs/1 \
   -d '{
     "auto_build_enabled": true,
     "auto_build_time": "23:15",
-    "auto_build_resolution": "1920x1080",
     "retention_days": 3
   }'
 ```

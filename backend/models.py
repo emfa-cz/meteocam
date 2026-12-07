@@ -49,7 +49,7 @@ class JobCreate(BaseModel):
     stream_type: StreamType
     start_datetime: datetime
     end_datetime: Optional[datetime] = None
-    interval_seconds: int = Field(..., ge=10, description="Capture interval in seconds")
+    interval_seconds: float = Field(..., ge=0.1, description="Capture interval in seconds (minimum 0.1)")
     framerate: int = Field(default=30, gt=0)
     naming_pattern: Optional[str] = None
     time_window_enabled: bool = Field(default=False, description="Enable daily time window for captures")
@@ -61,7 +61,7 @@ class JobCreate(BaseModel):
     auto_build_time: Optional[str] = Field(None, description="Build every day at this local time in HH:MM format (e.g. '23:15'). Overrides the interval when set.")
     auto_build_fps: int = Field(default=30, gt=0, description="FPS for auto-built videos")
     auto_build_quality: str = Field(default="medium", pattern=r"^(low|medium|high|maximum)$")
-    auto_build_resolution: str = Field(default="1920x1080", pattern=r"^\d+x\d+$")
+    auto_build_resolution: str = Field(default="native", pattern=r"^(native|\d+x\d+)$")
     auto_build_text_overlay: Optional[str] = None  # JSON string of TextOverlayConfig
     capture_quality: str = Field(default="maximum", pattern=r"^(maximum|high|medium|low)$", description="Capture image quality preset")
     capture_resolution: str = Field(default="native", pattern=r"^(native|\d+x\d+)$", description="Capture resolution: 'native' or 'WxH'")
@@ -148,7 +148,7 @@ class JobUpdate(BaseModel):
     stream_type: Optional[StreamType] = None
     start_datetime: Optional[datetime] = None
     end_datetime: Optional[datetime] = None
-    interval_seconds: Optional[int] = Field(None, ge=10)
+    interval_seconds: Optional[float] = Field(None, ge=0.1)
     framerate: Optional[int] = Field(None, gt=0)
     status: Optional[JobStatus] = None
     time_window_enabled: Optional[bool] = None
@@ -160,7 +160,7 @@ class JobUpdate(BaseModel):
     auto_build_time: Optional[str] = None
     auto_build_fps: Optional[int] = Field(None, gt=0)
     auto_build_quality: Optional[str] = Field(None, pattern=r"^(low|medium|high|maximum)$")
-    auto_build_resolution: Optional[str] = Field(None, pattern=r"^\d+x\d+$")
+    auto_build_resolution: Optional[str] = Field(None, pattern=r"^(native|\d+x\d+)$")
     auto_build_text_overlay: Optional[str] = None  # JSON string of TextOverlayConfig
     capture_quality: Optional[str] = Field(None, pattern=r"^(maximum|high|medium|low)$")
     capture_resolution: Optional[str] = Field(None, pattern=r"^(native|\d+x\d+)$")
@@ -209,7 +209,7 @@ class JobResponse(BaseModel):
     stream_type: str
     start_datetime: str
     end_datetime: Optional[str]
-    interval_seconds: int
+    interval_seconds: float
     framerate: int
     status: str
     capture_path: str
@@ -305,7 +305,7 @@ class TextOverlayConfig(BaseModel):
 class VideoCreate(BaseModel):
     job_id: int
     name: str
-    resolution: str = Field(default="1920x1080", pattern=r"^\d+x\d+$")
+    resolution: str = Field(default="native", pattern=r"^(native|\d+x\d+)$")
     framerate: int = Field(default=30, gt=0)
     quality: str = Field(default="high", pattern=r"^(low|medium|high|maximum)$")
     start_capture_id: Optional[int] = None
