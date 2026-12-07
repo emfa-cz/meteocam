@@ -24,7 +24,7 @@ from ..helpers.file_helpers import (
 )
 from .thumbnail_generator import delete_thumbnail
 from .event_service import add_event
-from .webhook import send_webhook_event
+from .notifications import send_event
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +284,7 @@ def _run_sweep(now: datetime) -> list:
                 results.append(result)
                 # Notification failures must not lose the sweep result
                 try:
-                    send_webhook_event('retention_cleanup', job['name'], job['id'])
+                    send_event('retention_cleanup', job['name'], job['id'])
                     add_event(
                         f"Retention: deleted {result['deleted']} snapshot(s) older than "
                         f"{job.get('retention_days')} day(s) from '{job['name']}'",

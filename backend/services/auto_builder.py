@@ -13,8 +13,8 @@ from ..utils import get_now, to_iso, parse_iso
 from .video_processor import process_video
 from .event_service import add_event
 from .job_state import parse_time_string
+from .notifications import send_event
 from .text_overlay import job_overlay_config, overlay_target
-from .webhook import send_webhook_event
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +169,17 @@ def _run_auto_build(job: dict, now: datetime):
             logger.info(f"Auto-build skipped for job {job_id} ({job_name}): no new captures")
             return
 
+        # Optional: aim for a target video length instead of a fixed FPS.
+        # fps = frames / target seconds, clamped to something encodable.
+        framerate = int(job.get('auto_build_fps', 30) or 30)
+        target_seconds = int(job.get('auto_build_target_seconds') or 0)
+        if target_seconds > 0:
+            framerate = max(1, min(240, round(count / target_seconds)))
+            logger.info(
+                f"Auto-build {job_id}: {count} frame(s) over {target_seconds}s "
+                f"target -> {framerate} fps"
+            )
+
         date_str = now.strftime("%Y%m%d_%H%M%S")
         sanitized_name = re.sub(r'[^\w\s-]', '', job_name).strip()
 
@@ -209,7 +220,7 @@ def _run_auto_build(job: dict, now: datetime):
                 """, (
                     job_id, job_name, variant_name,
                     'native',
-                    job.get('auto_build_fps', 30),
+                    framerate,
                     job.get('auto_build_quality', 'medium'),
                     start_time,
                     now_str,
@@ -233,7 +244,7 @@ def _run_auto_build(job: dict, now: datetime):
                 video_id=video_id,
                 job_dict=dict(job),
                 resolution='native',
-                framerate=job.get('auto_build_fps', 30),
+                framerate=framerate,
                 quality=job.get('auto_build_quality', 'medium'),
                 start_capture_id=None,
                 end_capture_id=None,
@@ -242,6 +253,7 @@ def _run_auto_build(job: dict, now: datetime):
                 output_path=output_path,
                 text_overlay=variant_overlay,
                 use_snapshot_overlays=use_snapshot_overlays,
+                encoder=job.get('auto_build_encoder', 'auto'),
             )
 
         with get_db() as conn:
@@ -257,10 +269,11 @@ def _run_auto_build(job: dict, now: datetime):
         if not failed_ids:
             success = True
             logger.info(f"Auto-build completed for job {job_id} ({job_name}): video_ids={video_ids}")
-            send_webhook_event('auto_build_complete', job_name, job_id)
+            send_event('auto_build_complete', job_name, job_id)
             add_event(f"Auto-build completed for '{job_name}'", "video", {"job_id": job_id, "video_ids": video_ids})
         else:
             logger.warning(f"Auto-build failed for job {job_id} ({job_name}): failed video_ids={failed_ids}")
+            send_event('auto_build_failed', job_name, job_id)
             add_event(f"Auto-build failed for '{job_name}'", "video", {"job_id": job_id, "video_ids": failed_ids})
 
     except Exception as e:

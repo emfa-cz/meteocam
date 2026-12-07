@@ -37,6 +37,13 @@ const TEMPLATE_VARS = [
     { name: 'second',       ctx: 'both' },
     { name: 'frame',        ctx: 'overlay' },
     { name: 'total_frames', ctx: 'overlay' },
+    { name: 'sunrise',      ctx: 'overlay' },
+    { name: 'sunset',       ctx: 'overlay' },
+    { name: 'temp',         ctx: 'overlay' },
+    { name: 'humidity',     ctx: 'overlay' },
+    { name: 'wind',         ctx: 'overlay' },
+    { name: 'pressure',     ctx: 'overlay' },
+    { name: 'conditions',   ctx: 'overlay' },
 ];
 const NAMING_PATTERN_VARS = TEMPLATE_VARS.filter(v => v.ctx !== 'overlay').map(v => v.name);
 const TEXT_OVERLAY_VARS   = TEMPLATE_VARS.filter(v => v.ctx !== 'naming').map(v => v.name);
@@ -833,6 +840,9 @@ function startApp() {
     
     // Mount create-job auto-build overlay widget
     initCreateJobOverlay();
+
+    // Detected video encoders for the job forms
+    loadEncoderOptions();
     
     // Prevent Enter key from submitting forms (the login form is the one place
     // where Enter should submit, so it is excluded)
@@ -1335,6 +1345,7 @@ async function loadJobDetail(jobId) {
                         ${renderJobTimeWindow(job)}
                         ${renderJobSourceSection(job)}
                         ${renderJobScheduleSection(job)}
+                        ${renderJobWeatherSection(job)}
                         ${renderJobAutoBuildSection(job)}
                         ${renderJobDashboardSection(job)}
                         <div class="form-section">
@@ -1636,6 +1647,59 @@ function renderJobScheduleSection(job) {
     `;
 }
 
+function renderJobWeatherSection(job) {
+    return `
+        <div class="form-section">
+            <div class="form-section-title">Weather &amp; Alerts</div>
+            <p class="settings-description" style="margin-bottom:0.75rem;">
+                Location for weather overlay variables ({temp} {wind} {conditions} …) and {sunrise}/{sunset}. Data comes from Open-Meteo and needs no account.
+            </p>
+            <div class="form-row">
+                <div class="form-group flex-1">
+                    <label>Search Location <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(fills lat/lon below)</small></label>
+                    <input type="text" id="edit_geo_query" class="form-control" placeholder="City or town…"
+                           onkeydown="if(event.key==='Enter'){event.preventDefault();searchLocation('edit_geo_query','edit-geo-results','edit_latitude','edit_longitude');}">
+                </div>
+                <div class="form-group" style="flex:0 0 auto; align-self:flex-end; padding-bottom:0.35rem;">
+                    <button type="button" class="btn btn-secondary compare-btn" onclick="searchLocation('edit_geo_query','edit-geo-results','edit_latitude','edit_longitude')">Search</button>
+                </div>
+            </div>
+            <div id="edit-geo-results" style="display:none; margin-bottom:0.5rem;"></div>
+            <div class="form-row">
+                <div class="form-group flex-1">
+                    <label>Latitude</label>
+                    <input type="number" step="any" min="-90" max="90" id="edit_latitude" class="form-control" value="${job.latitude ?? ''}" placeholder="50.0755">
+                </div>
+                <div class="form-group flex-1">
+                    <label>Longitude</label>
+                    <input type="number" step="any" min="-180" max="180" id="edit_longitude" class="form-control" value="${job.longitude ?? ''}" placeholder="14.4378">
+                </div>
+                <div class="form-group" style="flex:0 0 auto; align-self:flex-end; padding-bottom:0.35rem;">
+                    <button type="button" class="btn btn-secondary compare-btn" onclick="previewWeather('edit_latitude','edit_longitude','edit-weather-preview')">Test Weather</button>
+                </div>
+            </div>
+            <div id="edit-weather-preview" class="info-box" style="display:none; margin-bottom:0.75rem;"></div>
+            <div class="form-group">
+                <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; margin:0;">
+                    <input type="checkbox" id="edit_daylight_only" ${job.daylight_only ? 'checked' : ''} style="cursor:pointer;">
+                    <span><strong>Daylight Only</strong></span>
+                    <small style="color:var(--text-secondary); font-weight:normal;">capture between sunrise and sunset instead of a fixed time window</small>
+                </label>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+                <label style="display:flex; align-items:baseline; gap:0.5rem;">
+                    Stale Capture Alert
+                    <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(minutes; 0 = off)</small>
+                </label>
+                <input type="number" id="edit_stale_alert_minutes" class="form-control" min="0" max="10080" value="${job.stale_alert_minutes || 0}" style="width: 120px;">
+                <small style="color: var(--text-secondary); display: block; margin-top: 0.35rem;">
+                    Notify when an active job hasn't produced a new snapshot for this long (camera offline, stream hung, …).
+                </small>
+            </div>
+        </div>
+    `;
+}
+
 function renderJobAutoBuildSection(job) {
     return `
         <div class="form-section">
@@ -1686,6 +1750,19 @@ function renderJobAutoBuildSection(job) {
                             <option value="high" ${job.auto_build_quality === 'high' ? 'selected' : ''}>High</option>
                             <option value="maximum" ${job.auto_build_quality === 'maximum' ? 'selected' : ''}>Maximum</option>
                         </select>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label>Encoder</label>
+                        <select id="edit_auto_build_encoder" class="form-control">
+                            <option value="auto">Auto (best available)</option>
+                        </select>
+                        <small id="edit-encoder-hint" style="color:var(--text-secondary); display:block; margin-top:0.25rem;"></small>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label>Target Length <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(seconds; 0 = use FPS)</small></label>
+                        <input type="number" id="edit_auto_build_target_seconds" class="form-control" min="0" max="86400" value="${job.auto_build_target_seconds || 0}">
                     </div>
                 </div>
                 <div id="edit-ab-overlay-container"></div>
@@ -1803,6 +1880,12 @@ function initJobDetailPostRender(job, capturesData) {
     content.scrollTop = 0;
     initializeEditTimePickers(job);
     initEditJobOverlay(job);
+    // Encoder options for the auto-build section (populate after loading so
+    // the job's stored encoder can be selected)
+    loadEncoderOptions().then(() => {
+        const sel = document.getElementById('edit_auto_build_encoder');
+        if (sel && job.auto_build_encoder) sel.value = job.auto_build_encoder;
+    });
     updateDashboardFieldHints();
     
     // Populate capture resolution dropdown from persisted source dimensions
@@ -1916,6 +1999,10 @@ async function createJob(event) {
         auto_build_time: {},
         auto_build_fps: { parse: 'int' },
         auto_build_quality: {},
+        auto_build_encoder: {},
+        auto_build_target_seconds: { parse: 'int' },
+        daylight_only: { parse: 'bool' },
+        stale_alert_minutes: { parse: 'int' },
         retention_days: { parse: 'int' }
     });
     
@@ -1967,6 +2054,26 @@ async function createJob(event) {
         }
     }
     
+    // Location (optional pair) — empty means "no weather/daylight features".
+    // getValues() can't be used here: it maps an empty float input to 0,
+    // which would silently mean "equator/Greenwich".
+    const latRaw = document.getElementById('job_latitude').value.trim();
+    const lonRaw = document.getElementById('job_longitude').value.trim();
+    const latitude = latRaw === '' ? null : parseFloat(latRaw);
+    const longitude = lonRaw === '' ? null : parseFloat(lonRaw);
+    if ((latitude === null) !== (longitude === null)) {
+        showNotification('Set both latitude and longitude, or neither', 'error');
+        return;
+    }
+    if (latitude !== null && (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)) {
+        showNotification('Latitude must be -90…90 and longitude -180…180', 'error');
+        return;
+    }
+    if (values.daylight_only && latitude === null) {
+        showNotification('Daylight-only capture needs a location (latitude & longitude)', 'error');
+        return;
+    }
+
     const formData = {
         name: values.job_name,
         url: jobUrl,
@@ -1991,6 +2098,12 @@ async function createJob(event) {
             const cfg = readOverlayConfig('create-ab');
             return cfg ? JSON.stringify(cfg) : null;
         })(),
+        auto_build_encoder: values.auto_build_encoder || 'auto',
+        auto_build_target_seconds: values.auto_build_target_seconds || 0,
+        latitude,
+        longitude,
+        daylight_only: values.daylight_only,
+        stale_alert_minutes: values.stale_alert_minutes || 0,
         capture_quality: values.capture_quality || 'maximum',
         capture_resolution: values.capture_resolution || 'native',
         retention_days: values.retention_days || 0,
@@ -2052,6 +2165,12 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_auto_build_time_time',
         'edit_auto_build_fps',
         'edit_auto_build_quality',
+        'edit_auto_build_encoder',
+        'edit_auto_build_target_seconds',
+        'edit_daylight_only',
+        'edit_stale_alert_minutes',
+        'edit_latitude',
+        'edit_longitude',
         'edit_retention_days',
         'edit_dashboard_enabled',
         'edit_snapshot_public',
@@ -2283,6 +2402,14 @@ async function saveJobChanges(jobId) {
     const autoBuildTime = (document.getElementById('edit_auto_build_time')?.value || '').trim();
     const autoBuildFps = parseInt(document.getElementById('edit_auto_build_fps').value) || 30;
     const autoBuildQuality = document.getElementById('edit_auto_build_quality').value;
+    const autoBuildEncoder = document.getElementById('edit_auto_build_encoder')?.value || 'auto';
+    const autoBuildTargetSeconds = Math.max(0, parseInt(document.getElementById('edit_auto_build_target_seconds')?.value) || 0);
+    const staleAlertMinutes = Math.max(0, parseInt(document.getElementById('edit_stale_alert_minutes')?.value) || 0);
+    const daylightOnly = document.getElementById('edit_daylight_only')?.checked || false;
+    const latRaw = document.getElementById('edit_latitude')?.value.trim() ?? '';
+    const lonRaw = document.getElementById('edit_longitude')?.value.trim() ?? '';
+    const latitude = latRaw === '' ? null : parseFloat(latRaw);
+    const longitude = lonRaw === '' ? null : parseFloat(lonRaw);
     const captureQuality = document.getElementById('edit_capture_quality').value;
     const captureResolution = document.getElementById('edit_capture_resolution').value;
     const retentionDays = Math.max(0, parseInt(document.getElementById('edit_retention_days').value) || 0);
@@ -2295,6 +2422,20 @@ async function saveJobChanges(jobId) {
     
     if (!interval || interval < 0.1) {
         showNotification('Interval must be at least 0.1 seconds', 'error');
+        return;
+    }
+
+    // Location pair validation (weather/daylight features)
+    if ((latitude === null) !== (longitude === null)) {
+        showNotification('Set both latitude and longitude, or neither', 'error');
+        return;
+    }
+    if (latitude !== null && (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180)) {
+        showNotification('Latitude must be -90…90 and longitude -180…180', 'error');
+        return;
+    }
+    if (daylightOnly && latitude === null) {
+        showNotification('Daylight-only capture needs a location (latitude & longitude)', 'error');
         return;
     }
     
@@ -2340,7 +2481,13 @@ async function saveJobChanges(jobId) {
         auto_build_time: autoBuildEnabled ? (autoBuildTime || null) : null,
         auto_build_fps: autoBuildFps,
         auto_build_quality: autoBuildQuality,
+        auto_build_encoder: autoBuildEncoder,
+        auto_build_target_seconds: autoBuildTargetSeconds,
         auto_build_text_overlay: JSON.stringify(readOverlayConfig('edit-ab')),
+        latitude,
+        longitude,
+        daylight_only: daylightOnly,
+        stale_alert_minutes: staleAlertMinutes,
         capture_quality: captureQuality,
         capture_resolution: captureResolution,
         retention_days: retentionDays,
@@ -3364,6 +3511,8 @@ async function showProcessVideoModal(jobId, jobName) {
         resetOverlayPreview();
         const buildOverlayContainer = document.getElementById('build-overlay-container');
         if (buildOverlayContainer) buildOverlayContainer.innerHTML = '';
+        // Encoder choices for this build
+        loadEncoderOptions();
         window._overlayPreviewCaptureId = null;
         window._overlayJobName = null;
         const previewImage = document.getElementById('builder-preview-image');
@@ -3520,6 +3669,12 @@ async function populateVideoFormFromJob(jobId, jobName) {
     document.getElementById('process_job_id').value = jobId;
     document.getElementById('video_name').value = `${jobName}_${timestamp}`;
     document.getElementById('video_framerate').value = job.framerate;
+
+    // Encoder options + sensible default from the job's auto-build setting
+    loadEncoderOptions().then(() => {
+        const encSel = document.getElementById('video_encoder');
+        if (encSel && job.auto_build_encoder) encSel.value = job.auto_build_encoder;
+    });
     
     // Store capture count for duration calculation
     document.getElementById('video_framerate').setAttribute('data-capture-count', captureCount);
@@ -3585,8 +3740,17 @@ async function populateVideoFormFromJob(jobId, jobName) {
     renderTagPicker('build-video-tags', jobTagIds);
 }
 
+/** Effective FPS for the build: a target length overrides the manual FPS. */
+function getTargetFramerate(captureCount, manualFramerate) {
+    const target = parseInt(document.getElementById('video_target_seconds')?.value) || 0;
+    if (target > 0 && captureCount > 0) {
+        return Math.max(1, Math.min(240, Math.round(captureCount / target)));
+    }
+    return manualFramerate;
+}
+
 function updateVideoDurationEstimate() {
-    const framerate = parseInt(document.getElementById('video_framerate').value) || 30;
+    const manualFramerate = parseInt(document.getElementById('video_framerate').value) || 30;
     const useRange = document.getElementById('use_range')?.checked;
     
     if (useRange) {
@@ -3603,11 +3767,11 @@ function updateVideoDurationEstimate() {
         
         fetch(`${API_BASE}/captures/job/${window.currentJobId}/time-range?start_time=${encodeURIComponent(startTimeStr)}&end_time=${encodeURIComponent(endTimeStr)}`)
             .then(r => r.json())
-            .then(data => displayDurationEstimate(data.count, framerate))
+            .then(data => displayDurationEstimate(data.count, getTargetFramerate(data.count, manualFramerate)))
             .catch(error => console.error('Failed to get capture count:', error));
     } else {
         const captureCount = parseInt(document.getElementById('video_framerate').getAttribute('data-capture-count')) || 0;
-        displayDurationEstimate(captureCount, framerate);
+        displayDurationEstimate(captureCount, getTargetFramerate(captureCount, manualFramerate));
     }
 }
 
@@ -3651,7 +3815,11 @@ function displayDurationEstimate(captureCount, framerate) {
         rangeInfo.style.borderLeftColor = '';
         rangeInfo.style.color = '';
     }
-    
+
+    // Remember the count for processVideo() — a target length needs it to
+    // compute the effective FPS
+    window._lastRangeCount = captureCount;
+
     if (captureCount === 0) {
         document.getElementById('video-duration-estimate').innerHTML = `
             <span style="font-weight: 600;">0s</span>
@@ -3777,6 +3945,25 @@ function generateOverlayHTML(prefix, opts = {}) {
                         <input type="range" id="${prefix}-overlay-bg-opacity" min="0" max="100" value="50" style="flex:1; height:14px;"${inputEvent}>
                         <span id="${prefix}-overlay-opacity-label" style="width:30px;text-align:right;font-size:0.75rem;color:var(--text-secondary);">50%</span>
                     </div>
+                    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; border-top:1px solid var(--border-color); padding-top:0.4rem;">
+                        <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.8rem; margin:0; cursor:pointer; white-space:nowrap;">
+                            <input type="checkbox" id="${prefix}-overlay-wm-enabled"${onchangeAttr}> Watermark
+                        </label>
+                        <select id="${prefix}-overlay-wm-position" class="form-control" style="flex:0 0 130px; font-size:0.8rem;"${inputEvent}>
+                            <option value="bottom-right" selected>Bottom right</option>
+                            <option value="bottom-left">Bottom left</option>
+                            <option value="bottom-center">Bottom center</option>
+                            <option value="top-right">Top right</option>
+                            <option value="top-left">Top left</option>
+                            <option value="top-center">Top center</option>
+                            <option value="middle-right">Middle right</option>
+                            <option value="middle-left">Middle left</option>
+                        </select>
+                        <span style="font-size:0.75rem; color:var(--text-secondary); white-space:nowrap;">Size</span>
+                        <input type="range" id="${prefix}-overlay-wm-size" min="2" max="25" value="8" style="flex:0 0 70px; height:14px;"${inputEvent}>
+                        <span style="font-size:0.75rem; color:var(--text-secondary); white-space:nowrap;">Opacity</span>
+                        <input type="range" id="${prefix}-overlay-wm-opacity" min="5" max="100" value="70" style="flex:0 0 70px; height:14px;"${inputEvent}>
+                    </div>
                 </div>
                 <div style="flex:0 0 auto;">
                     <div class="overlay-position-grid" id="${prefix}-overlay-grid">${gridBtns}</div>
@@ -3868,7 +4055,14 @@ function readOverlayConfig(prefix) {
     const cb = document.getElementById(`${prefix}-overlay-enabled`);
     if (!cb || !cb.checked) return null;
     const text = document.getElementById(`${prefix}-overlay-text`)?.value || '';
-    if (!text.trim()) return null;
+    const wmCb = document.getElementById(`${prefix}-overlay-wm-enabled`);
+    const watermark = wmCb ? {
+        enabled: wmCb.checked,
+        position: document.getElementById(`${prefix}-overlay-wm-position`)?.value || 'bottom-right',
+        size: parseInt(document.getElementById(`${prefix}-overlay-wm-size`)?.value) || 8,
+        opacity: (parseInt(document.getElementById(`${prefix}-overlay-wm-opacity`)?.value || '70')) / 100,
+    } : null;
+    if (!text.trim() && !(watermark && watermark.enabled)) return null;
     const grid = document.getElementById(`${prefix}-overlay-grid`);
     const activeBtn = grid?.querySelector('.pos-btn.active');
     const targetEl = document.getElementById(`${prefix}-overlay-target`);
@@ -3884,7 +4078,8 @@ function readOverlayConfig(prefix) {
         background: document.getElementById(`${prefix}-overlay-bg`)?.checked !== false,
         background_color: document.getElementById(`${prefix}-overlay-bg-color`)?.value || '#000000',
         background_opacity: parseInt(document.getElementById(`${prefix}-overlay-bg-opacity`)?.value || '50') / 100,
-        ...(targetEl ? { target: targetEl.value } : {})
+        ...(targetEl ? { target: targetEl.value } : {}),
+        ...(watermark ? { watermark } : {})
     };
 }
 
@@ -3913,6 +4108,13 @@ function writeOverlayConfig(prefix, config) {
     if (el('bg-color')) el('bg-color').value = config.background_color || '#000000';
     if (el('bg-opacity')) el('bg-opacity').value = Math.round((config.background_opacity ?? 0.5) * 100);
     if (el('target') && config.target) el('target').value = config.target;
+    // Watermark
+    if (el('wm-enabled')) el('wm-enabled').checked = !!(config.watermark && config.watermark.enabled);
+    if (el('wm-position') && config.watermark?.position) el('wm-position').value = config.watermark.position;
+    if (el('wm-size') && config.watermark?.size) el('wm-size').value = config.watermark.size;
+    if (el('wm-opacity') && config.watermark?.opacity != null) {
+        el('wm-opacity').value = Math.round(config.watermark.opacity * 100);
+    }
     const opLabel = document.getElementById(`${prefix}-overlay-opacity-label`);
     if (opLabel) opLabel.textContent = Math.round((config.background_opacity ?? 0.5) * 100) + '%';
     // Set position
@@ -4257,12 +4459,23 @@ async function processVideo(event) {
     
     const useRange = document.getElementById('use_range').checked;
     
-    const framerate = parseInt(document.getElementById('video_framerate').value);
+    let framerate = parseInt(document.getElementById('video_framerate').value);
     
     // Validate framerate
     if (!framerate || framerate < 1) {
         showNotification('Framerate must be at least 1 FPS', 'error');
         return;
+    }
+
+    // A target length overrides the FPS: fps = frames / target seconds
+    const targetSeconds = parseInt(document.getElementById('video_target_seconds')?.value) || 0;
+    if (targetSeconds > 0) {
+        const count = window._lastRangeCount
+            || parseInt(document.getElementById('video_framerate').getAttribute('data-capture-count'))
+            || 0;
+        if (count > 0) {
+            framerate = Math.max(1, Math.min(240, Math.round(count / targetSeconds)));
+        }
     }
     
     const formData = {
@@ -4272,6 +4485,7 @@ async function processVideo(event) {
         // the captures' native size and never distorts.
         resolution: 'native',
         framerate: framerate,
+        encoder: document.getElementById('video_encoder')?.value || 'auto',
         quality: document.getElementById('video_quality').value,
         start_time: useRange ? datetimeLocalToISO(document.getElementById('video_start_datetime').value) : null,
         end_time: useRange ? datetimeLocalToISO(document.getElementById('video_end_datetime').value) : null,
@@ -5099,6 +5313,12 @@ async function duplicateJob(jobId) {
             twFields.classList.add('disabled');
         }
         
+        // Copy weather & alert settings
+        document.getElementById('job_latitude').value = job.latitude ?? '';
+        document.getElementById('job_longitude').value = job.longitude ?? '';
+        document.getElementById('daylight_only').checked = !!job.daylight_only;
+        document.getElementById('stale_alert_minutes').value = job.stale_alert_minutes || 0;
+        
         // Copy auto-build settings
         const abEnabled = document.getElementById('auto_build_enabled');
         const abFields = document.getElementById('auto-build-fields');
@@ -5108,6 +5328,11 @@ async function duplicateJob(jobId) {
             document.getElementById('auto_build_interval_hours').value = job.auto_build_interval_hours || 168;
             document.getElementById('auto_build_fps').value = job.auto_build_fps || 30;
             document.getElementById('auto_build_quality').value = job.auto_build_quality || 'medium';
+            document.getElementById('auto_build_target_seconds').value = job.auto_build_target_seconds || 0;
+            loadEncoderOptions().then(() => {
+                const encSel = document.getElementById('auto_build_encoder');
+                if (encSel) encSel.value = job.auto_build_encoder || 'auto';
+            });
             
             // Copy daily build time (time picker writes through to the hidden field)
             if (job.auto_build_time) {
@@ -6346,6 +6571,8 @@ async function loadSettings() {
 
     // Load webhook settings
     loadWebhookSettings();
+    // Load ntfy notification settings
+    loadNtfySettings();
     loadTagManager();
     loadNamingPattern();
     
@@ -6587,6 +6814,209 @@ async function testWebhook() {
     } catch (error) {
         console.error('Webhook test failed:', error);
         showNotification('Webhook test failed', 'error');
+    }
+}
+
+// ntfy Settings Functions
+let ntfyDirty = false;
+let ntfySnapshot = null;
+
+function getNtfyCurrentValues() {
+    return {
+        server: document.getElementById('ntfy-server').value.trim(),
+        topic: document.getElementById('ntfy-topic').value.trim(),
+        token: document.getElementById('ntfy-token').value.trim(),
+        enabled: document.getElementById('ntfy-enabled').checked,
+    };
+}
+
+function markNtfyDirty() {
+    if (ntfySnapshot) {
+        const cur = getNtfyCurrentValues();
+        ntfyDirty = cur.server !== ntfySnapshot.server
+            || cur.topic !== ntfySnapshot.topic
+            || cur.token !== ntfySnapshot.token
+            || cur.enabled !== ntfySnapshot.enabled;
+    } else {
+        ntfyDirty = true;
+    }
+    const btn = document.getElementById('ntfy-save-btn');
+    if (btn) btn.disabled = !ntfyDirty;
+}
+
+async function loadNtfySettings() {
+    try {
+        const data = await apiRequest('/settings/ntfy');
+        document.getElementById('ntfy-server').value = data.ntfy_server || 'https://ntfy.sh';
+        document.getElementById('ntfy-topic').value = data.ntfy_topic || '';
+        document.getElementById('ntfy-token').value = data.ntfy_token || '';
+        document.getElementById('ntfy-enabled').checked = !!data.ntfy_enabled;
+        ntfySnapshot = getNtfyCurrentValues();
+        ntfyDirty = false;
+        const btn = document.getElementById('ntfy-save-btn');
+        if (btn) btn.disabled = true;
+    } catch (error) {
+        console.error('Failed to load ntfy settings:', error);
+    }
+}
+
+async function saveNtfySettings() {
+    const values = getNtfyCurrentValues();
+    if (values.server && !isValidWebhookUrl(values.server)) {
+        showNotification('ntfy server must be a valid http:// or https:// URL', 'error');
+        return;
+    }
+    if (values.enabled && !values.topic) {
+        showNotification('Enter an ntfy topic first', 'error');
+        return;
+    }
+    try {
+        await apiRequest('/settings/ntfy', {
+            method: 'PUT',
+            body: {
+                ntfy_enabled: values.enabled && !!values.topic,
+                ntfy_server: values.server || 'https://ntfy.sh',
+                ntfy_topic: values.topic,
+                ntfy_token: values.token,
+            }
+        });
+        ntfySnapshot = getNtfyCurrentValues();
+        ntfyDirty = false;
+        const btn = document.getElementById('ntfy-save-btn');
+        if (btn) btn.disabled = true;
+        showNotification('ntfy settings saved', 'success');
+    } catch (error) {
+        console.error('Failed to save ntfy settings:', error);
+        showNotification('Failed to save ntfy settings', 'error');
+    }
+}
+
+async function testNtfy() {
+    const values = getNtfyCurrentValues();
+    if (!values.topic) {
+        showNotification('Enter an ntfy topic first', 'error');
+        return;
+    }
+    try {
+        const data = await apiRequest('/settings/ntfy/test', {
+            method: 'POST',
+            body: { server: values.server || 'https://ntfy.sh', topic: values.topic, token: values.token }
+        });
+        showNotification(data.message, data.success ? 'success' : 'error');
+    } catch (error) {
+        console.error('ntfy test failed:', error);
+        showNotification('ntfy test failed', 'error');
+    }
+}
+
+// =============================================================================
+// Weather & Location helpers
+// =============================================================================
+
+const _geoResults = {};
+
+async function searchLocation(queryId, resultsId, latId, lonId) {
+    const query = document.getElementById(queryId)?.value.trim();
+    const container = document.getElementById(resultsId);
+    if (!container) return;
+    if (!query) { container.style.display = 'none'; return; }
+
+    container.style.display = 'block';
+    container.innerHTML = '<small style="color:var(--text-secondary);">Searching…</small>';
+    try {
+        const data = await apiRequest('/weather/geocode', { query: { q: query } });
+        const results = data.results || [];
+        _geoResults[resultsId] = results;
+        if (!results.length) {
+            container.innerHTML = '<small style="color:var(--text-secondary);">No matches found</small>';
+            return;
+        }
+        container.innerHTML = results.map((r, i) => {
+            const label = [r.name, r.admin1, r.country].filter(Boolean).join(', ');
+            return `<button type="button" class="btn btn-secondary" style="font-size:0.8rem; display:block; width:100%; text-align:left; margin-bottom:0.25rem;" onclick="applyLocation(${i}, '${resultsId}', '${latId}', '${lonId}')">${escapeHtml(label)} <small style="color:var(--text-secondary);">${r.latitude.toFixed(3)}, ${r.longitude.toFixed(3)}</small></button>`;
+        }).join('');
+    } catch (error) {
+        console.error('Location search failed:', error);
+        container.innerHTML = '<small style="color:var(--text-secondary);">Search failed</small>';
+    }
+}
+
+function applyLocation(index, resultsId, latId, lonId) {
+    const result = (_geoResults[resultsId] || [])[index];
+    if (!result) return;
+    const lat = document.getElementById(latId);
+    const lon = document.getElementById(lonId);
+    if (lat) {
+        lat.value = result.latitude;
+        lat.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (lon) {
+        lon.value = result.longitude;
+        lon.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const container = document.getElementById(resultsId);
+    if (container) { container.style.display = 'none'; container.innerHTML = ''; }
+}
+
+async function previewWeather(latId, lonId, previewId) {
+    const lat = parseFloat(document.getElementById(latId)?.value);
+    const lon = parseFloat(document.getElementById(lonId)?.value);
+    const box = document.getElementById(previewId);
+    if (!box) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        showNotification('Enter a latitude and longitude first', 'error');
+        return;
+    }
+    box.style.display = 'block';
+    box.textContent = 'Loading weather…';
+    try {
+        const data = await apiRequest('/weather/current', { query: { latitude: lat, longitude: lon } });
+        const w = data.weather || {};
+        box.textContent = `${w.conditions || '—'} · ${w.temp || '—'} · wind ${w.wind || '—'} · humidity ${w.humidity || '—'} · ${w.pressure || '—'}`;
+    } catch (error) {
+        box.textContent = 'Weather lookup failed';
+    }
+}
+
+// =============================================================================
+// Encoder options (shared by the job forms and the build dialog)
+// =============================================================================
+
+let _encodersLoaded = false;
+let _encoderInfo = { encoders: [], auto: 'libx264' };
+
+async function loadEncoderOptions(force = false) {
+    if (_encodersLoaded && !force) {
+        applyEncoderOptions();
+        return;
+    }
+    try {
+        const data = await apiRequest('/videos/encoders');
+        _encoderInfo = { encoders: data.encoders || [], auto: data.auto || 'libx264' };
+        _encodersLoaded = true;
+    } catch (error) {
+        console.error('Failed to load encoders:', error);
+        return;
+    }
+    applyEncoderOptions();
+}
+
+function applyEncoderOptions() {
+    const optionsHtml = '<option value="auto">Auto (best available)</option>' + _encoderInfo.encoders.map(e =>
+        `<option value="${e.id}"${e.available ? '' : ' disabled'}>${e.label}${e.available ? '' : ' — unavailable'}</option>`
+    ).join('');
+    const autoLabel = (_encoderInfo.encoders.find(e => e.id === _encoderInfo.auto) || {}).label || _encoderInfo.auto;
+
+    for (const id of ['auto_build_encoder', 'edit_auto_build_encoder', 'video_encoder']) {
+        const sel = document.getElementById(id);
+        if (!sel) continue;
+        const current = sel.value || 'auto';
+        sel.innerHTML = optionsHtml;
+        sel.value = current;
+    }
+    for (const hintId of ['encoder-hint', 'edit-encoder-hint']) {
+        const hint = document.getElementById(hintId);
+        if (hint) hint.textContent = `Auto currently uses: ${autoLabel}`;
     }
 }
 

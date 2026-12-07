@@ -25,7 +25,7 @@ from ..services.auto_builder import get_next_auto_build_at
 from ..services.retention import (
     get_retention_cutoff, get_next_retention_cleanup_at, purge_expired_captures,
 )
-from ..services.webhook import send_webhook_event
+from ..services.notifications import send_event
 from ..utils import get_now, to_iso, parse_iso, ensure_timezone_aware
 from ..helpers.db_helpers import get_or_404, fetch_tags_for_jobs, set_job_tags
 from ..helpers.file_helpers import (
@@ -157,11 +157,13 @@ async def create_job(job: JobCreate):
                 warning_threshold,
                 auto_build_enabled, auto_build_interval_hours, auto_build_time, auto_build_fps,
                 auto_build_quality, auto_build_resolution, auto_build_text_overlay,
+                auto_build_encoder, auto_build_target_seconds,
                 capture_quality, capture_resolution, retention_days,
+                latitude, longitude, daylight_only, stale_alert_minutes,
                 source_width, source_height,
                 last_auto_build_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             job.name, job.url, job.stream_type.value,
             to_iso(job.start_datetime),
@@ -179,9 +181,15 @@ async def create_job(job: JobCreate):
             job.auto_build_quality,
             job.auto_build_resolution,
             job.auto_build_text_overlay,
+            job.auto_build_encoder,
+            job.auto_build_target_seconds,
             job.capture_quality,
             job.capture_resolution,
             job.retention_days,
+            job.latitude,
+            job.longitude,
+            1 if job.daylight_only else 0,
+            job.stale_alert_minutes,
             job.source_width,
             job.source_height,
             now_str if job.auto_build_enabled else None,
@@ -511,6 +519,30 @@ async def update_job(job_id: int, job_update: JobUpdate):
             logger.info(
                 f"Job {job_id}: retention set to {job_update.retention_days or 'unlimited'} day(s)"
             )
+
+        if 'latitude' in job_update.model_fields_set:
+            updates.append("latitude = ?")
+            values.append(job_update.latitude)
+
+        if 'longitude' in job_update.model_fields_set:
+            updates.append("longitude = ?")
+            values.append(job_update.longitude)
+
+        if job_update.daylight_only is not None:
+            updates.append("daylight_only = ?")
+            values.append(1 if job_update.daylight_only else 0)
+
+        if job_update.stale_alert_minutes is not None:
+            updates.append("stale_alert_minutes = ?")
+            values.append(job_update.stale_alert_minutes)
+
+        if job_update.auto_build_encoder is not None:
+            updates.append("auto_build_encoder = ?")
+            values.append(job_update.auto_build_encoder)
+
+        if job_update.auto_build_target_seconds is not None:
+            updates.append("auto_build_target_seconds = ?")
+            values.append(job_update.auto_build_target_seconds)
         
         # Opting a job's snapshot URL into public access is a deliberate,
         # security-relevant choice, so it's logged as an event too.
@@ -883,7 +915,7 @@ async def purge_job_retention(job_id: int):
 
     result = purge_expired_captures(job)
     if result['deleted']:
-        send_webhook_event('retention_cleanup', job['name'], job_id)
+        send_event('retention_cleanup', job['name'], job_id)
         add_event(
             f"Retention: deleted {result['deleted']} snapshot(s) older than "
             f"{job['retention_days']} day(s) from '{job['name']}'",

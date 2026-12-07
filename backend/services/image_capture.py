@@ -9,8 +9,10 @@ import logging
 
 from ..database import get_db
 from .. import config
-from ..utils import get_now, to_iso
+from ..utils import get_now, to_iso, get_local_timezone
 from .thumbnail_generator import generate_thumbnail
+from .sun import sunrise_sunset
+from .weather import get_current_variables
 from ..helpers.file_helpers import resolve_capture_path, make_relative, overlay_companion_path
 from ..helpers.template_vars import build_datetime_vars
 from ..helpers.url_helpers import redact_url_credentials, scrub_credentials_from_text
@@ -107,7 +109,8 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
             # Optionally burn the text overlay into the capture itself before
             # the size/thumbnail/DB work, so 'snapshots' mode stores (and
             # thumbnails) the overlaid frame.
-            _maybe_bake_overlay(job, output_path, now, count_val)
+            weather_vars, weather_json = _fetch_weather_for_job(job)
+            _maybe_bake_overlay(job, output_path, now, count_val, weather_vars)
 
             file_size = os.path.getsize(output_path)
             
@@ -140,9 +143,9 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
                 from .import_service import get_captures_path
                 rel_output = make_relative(output_path, get_captures_path())
                 cursor.execute("""
-                    INSERT INTO captures (job_id, file_path, file_size, captured_at)
-                    VALUES (?, ?, ?, ?)
-                """, (job['id'], rel_output, file_size, to_iso(get_now())))
+                    INSERT INTO captures (job_id, file_path, file_size, captured_at, weather)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (job['id'], rel_output, file_size, to_iso(get_now()), weather_json))
                 
                 # Update job statistics and clear warning message
                 cursor.execute("""
@@ -164,8 +167,23 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
         return False, f"Exception: {str(e)}"
 
 
-def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number: int) -> None:
-    """Burn the job's text overlay into the snapshot, when configured to.
+def _fetch_weather_for_job(job: Dict[str, Any]) -> tuple:
+    """(overlay variables, raw JSON) for the job's location, or ({}, None)."""
+    latitude = job.get('latitude')
+    longitude = job.get('longitude')
+    if latitude is None or longitude is None:
+        return {}, None
+    try:
+        return get_current_variables(latitude, longitude)
+    except Exception as e:
+        logger.warning(f"Weather lookup failed for job {job.get('id')}: {e}")
+        return {}, None
+
+
+def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number: int,
+                        weather_vars: Optional[Dict[str, str]] = None) -> None:
+    """Burn the job's text overlay (and/or watermark) into the snapshot, when
+    configured to.
 
     Overlay target "snapshots" overwrites the capture in place; "both" keeps
     the clean capture and writes an overlaid twin created by
@@ -192,11 +210,28 @@ def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number
             'total_frames': str(frame_number),
         }
         variables.update(build_datetime_vars(now))
+        if weather_vars:
+            variables.update(weather_vars)
+        # Defaults so a template never leaks a literal {temp}/{sunrise}/... when
+        # the location is unset or the weather lookup failed.
+        for key in ('temp', 'humidity', 'wind', 'pressure', 'conditions', 'sunrise', 'sunset'):
+            variables.setdefault(key, '')
+        if job.get('latitude') is not None and job.get('longitude') is not None:
+            try:
+                times = sunrise_sunset(
+                    now.date(), job['latitude'], job['longitude'],
+                    now.tzinfo or get_local_timezone(),
+                )
+                if times:
+                    variables['sunrise'] = times[0].strftime('%H:%M')
+                    variables['sunset'] = times[1].strftime('%H:%M')
+            except Exception as e:
+                logger.debug(f"Sunrise/sunset unavailable for job {job.get('id')}: {e}")
 
         bake_overlay_to_file(output_path, config, variables, output_path=output)
-        logger.info(f"Baked text overlay into capture ({target}): {output or output_path}")
+        logger.info(f"Baked overlay into capture ({target}): {output or output_path}")
     except Exception as e:
-        logger.warning(f"Failed to bake text overlay into {output_path}: {e}")
+        logger.warning(f"Failed to bake overlay into {output_path}: {e}")
 
 
 def _capture_rtsp(url: str, output_path: str, quality: str = 'maximum', resolution: str = 'native') -> tuple[bool, Optional[str]]:

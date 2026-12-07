@@ -29,6 +29,13 @@ TEMPLATE_VARS = [
     ('second',       'Second (00-59)',                     'both'),
     ('frame',        'Current frame number',               'overlay'),
     ('total_frames', 'Total frame count',                  'overlay'),
+    ('sunrise',      'Sunrise time (HH:MM)',               'overlay'),
+    ('sunset',       'Sunset time (HH:MM)',                'overlay'),
+    ('temp',         'Temperature, e.g. 12.3°C',           'overlay'),
+    ('humidity',     'Relative humidity, e.g. 78%',        'overlay'),
+    ('wind',         'Wind speed, e.g. 15 km/h',           'overlay'),
+    ('pressure',     'Surface pressure, e.g. 1013 hPa',    'overlay'),
+    ('conditions',   'Weather conditions text',            'overlay'),
 ]
 
 # Derived per-context lists
@@ -39,7 +46,12 @@ TEXT_OVERLAY_VARS   = [(n, d) for n, d, c in TEMPLATE_VARS if c in ('both', 'ove
 DYNAMIC_OVERLAY_VARS = [
     'date', 'time', 'datetime', 'timestamp', 'year', 'month', 'full_month',
     'day', 'hour', 'minute', 'second', 'frame', 'total_frames',
+    'sunrise', 'sunset', 'temp', 'humidity', 'wind', 'pressure', 'conditions',
 ]
+
+# Subsets used to avoid needless lookups when a template doesn't use them
+WEATHER_OVERLAY_VARS = ['temp', 'humidity', 'wind', 'pressure', 'conditions']
+SUN_OVERLAY_VARS = ['sunrise', 'sunset']
 
 # ---------------------------------------------------------------------------
 # Naming pattern validation

@@ -68,6 +68,12 @@ class JobCreate(BaseModel):
     retention_days: int = Field(default=0, ge=0, le=3650, description="Auto-delete snapshots older than this many days. 0 keeps snapshots forever.")
     dashboard_enabled: bool = Field(default=False, description="Pin this job's latest snapshot to the dashboard (max 3 jobs)")
     snapshot_public: bool = Field(default=False, description="Serve this job's /<slug> snapshot URL without requiring an API key")
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90, description="Location latitude — enables weather overlay variables and daylight scheduling")
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180, description="Location longitude")
+    daylight_only: bool = Field(default=False, description="Capture only between sunrise and sunset (requires a location)")
+    stale_alert_minutes: int = Field(default=0, ge=0, le=10080, description="Notify when an active job hasn't captured for this many minutes (0 = off)")
+    auto_build_encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$", description="Video encoder; 'auto' picks the best available hardware encoder")
+    auto_build_target_seconds: int = Field(default=0, ge=0, le=86400, description="Target auto-build video length in seconds (0 = use the FPS setting)")
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     tag_ids: Optional[List[int]] = None
@@ -167,6 +173,12 @@ class JobUpdate(BaseModel):
     retention_days: Optional[int] = Field(None, ge=0, le=3650)
     dashboard_enabled: Optional[bool] = Field(None, description="Pin this job's latest snapshot to the dashboard (max 3 jobs)")
     snapshot_public: Optional[bool] = Field(None, description="Serve this job's /<slug> snapshot URL without requiring an API key")
+    latitude: Optional[float] = Field(None, ge=-90, le=90)
+    longitude: Optional[float] = Field(None, ge=-180, le=180)
+    daylight_only: Optional[bool] = None
+    stale_alert_minutes: Optional[int] = Field(None, ge=0, le=10080)
+    auto_build_encoder: Optional[str] = Field(None, pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$")
+    auto_build_target_seconds: Optional[int] = Field(None, ge=0, le=86400)
     tag_ids: Optional[List[int]] = None
 
     @field_validator('url')
@@ -235,6 +247,12 @@ class JobResponse(BaseModel):
     dashboard_enabled: int = 0  # SQLite returns as int
     dashboard_order: int = 0
     snapshot_public: int = 0
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    daylight_only: int = 0
+    stale_alert_minutes: int = 0
+    auto_build_encoder: str = "auto"
+    auto_build_target_seconds: int = 0
     slug: str = ""
     source_width: Optional[int] = None
     source_height: Optional[int] = None
@@ -313,6 +331,7 @@ class VideoCreate(BaseModel):
     start_time: Optional[str] = None  # ISO datetime string
     end_time: Optional[str] = None  # ISO datetime string
     text_overlay: Optional[TextOverlayConfig] = None
+    encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$", description="Video encoder; 'auto' picks the best available hardware encoder")
     tag_ids: Optional[List[int]] = None
 
 
@@ -340,6 +359,7 @@ class VideoResponse(BaseModel):
     build_source: str = "manual"
     is_favorite: bool = False
     text_overlay: Optional[str] = None
+    encoder: Optional[str] = None
     tags: List[TagBrief] = []
 
 

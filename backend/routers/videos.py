@@ -117,12 +117,22 @@ async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
                 end_time=video.end_time,
                 output_path=output_path,
                 text_overlay=variant_overlay,
-                use_snapshot_overlays=use_snapshot_overlays
+                use_snapshot_overlays=use_snapshot_overlays,
+                encoder=video.encoder
             )
             created_ids.append(video_id)
         
         cursor.execute("SELECT * FROM processed_videos WHERE id = ?", (created_ids[0],))
         return dict_from_row(cursor.fetchone())
+
+
+@router.get("/encoders")
+async def list_encoders(refresh: bool = Query(False)):
+    """Detected ffmpeg encoders, probed with a real test encode."""
+    import asyncio
+    from ..services import encoders as encoders_module
+    result = await asyncio.to_thread(encoders_module.available_encoders, refresh)
+    return {"encoders": result, "auto": encoders_module.resolve("auto")}
 
 
 @router.get("/fonts")
@@ -149,17 +159,31 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
         raise HTTPException(status_code=400, detail="Either capture_id or image_data required")
 
     resolved_path = None
+    capture_weather = None
+    captured_at = None
+    latitude = longitude = None
     if request.capture_id:
         with get_db() as conn:
-            row = conn.execute("SELECT file_path FROM captures WHERE id = ?", (request.capture_id,)).fetchone()
+            row = conn.execute(
+                "SELECT c.file_path, c.weather, c.captured_at, j.latitude, j.longitude "
+                "FROM captures c LEFT JOIN jobs j ON j.id = c.job_id WHERE c.id = ?",
+                (request.capture_id,)
+            ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Capture not found")
         resolved_path = resolve_capture_path(row[0])
+        capture_weather, captured_at = row[1], row[2]
+        latitude, longitude = row[3], row[4]
         if not os.path.isfile(resolved_path):
             raise HTTPException(status_code=404, detail="Capture image file not found on disk")
 
-    # Build sample variables for preview
-    from ..utils import get_now
+    # Build sample variables for preview — including the weather/sunrise values
+    # the real render would use, so the preview matches the output.
+    from ..utils import get_now, parse_iso, get_local_timezone
+    from ..helpers.template_vars import WEATHER_OVERLAY_VARS
+    from ..services.sun import sunrise_sunset
+    from ..services.weather import get_current_variables
+
     now = get_now()
     variables = {
         'job_name': request.job_name,
@@ -167,6 +191,38 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
         'total_frames': '100',
         **build_datetime_vars(now),
     }
+    for key in (*WEATHER_OVERLAY_VARS, 'sunrise', 'sunset'):
+        variables[key] = ''
+
+    if capture_weather:
+        try:
+            stored = json.loads(capture_weather) if isinstance(capture_weather, str) else capture_weather
+            if isinstance(stored, dict):
+                variables.update({
+                    key: str(stored[key]) for key in WEATHER_OVERLAY_VARS if key in stored
+                })
+        except (ValueError, TypeError):
+            pass
+
+    if latitude is not None and longitude is not None:
+        try:
+            ref_dt = parse_iso(captured_at) if captured_at else now
+            times = sunrise_sunset(ref_dt.date(), latitude, longitude,
+                                   ref_dt.tzinfo or get_local_timezone())
+            if times:
+                variables['sunrise'] = times[0].strftime('%H:%M')
+                variables['sunset'] = times[1].strftime('%H:%M')
+        except Exception:
+            pass
+
+    # No stored conditions (e.g. preview before the first capture): fall back
+    # to the job's current weather so the preview still shows real values.
+    if latitude is not None and longitude is not None and not variables.get('temp'):
+        try:
+            live, _ = get_current_variables(latitude, longitude)
+            variables.update({k: v for k, v in live.items() if v})
+        except Exception:
+            pass
 
     try:
         preview_bytes = render_preview_bytes(

@@ -503,7 +503,7 @@
                     <div class="settings-section">
                         <h3>Webhook Notifications</h3>
                         <p class="settings-description">
-                            Receive alerts when a job enters warning state or completes. Sends a POST request with a JSON payload to your configured endpoint (e.g., Home Assistant, Discord, Slack).
+                            Receive alerts when jobs fail, go quiet, complete, or finish builds. Sends a POST request with a JSON payload to your configured endpoint (e.g., Home Assistant, Discord, Slack). The same event selection also controls ntfy notifications.
                         </p>
                         <div class="webhook-settings">
                             <div class="webhook-row">
@@ -543,11 +543,56 @@
                                     <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
                                         <input type="checkbox" class="webhook-event-cb" value="retention_cleanup" onchange="markWebhookDirty()"> Retention Cleanup
                                     </label>
+                                    <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
+                                        <input type="checkbox" class="webhook-event-cb" value="stale_capture" onchange="markWebhookDirty()"> Stale Camera
+                                    </label>
+                                    <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
+                                        <input type="checkbox" class="webhook-event-cb" value="auto_build_failed" onchange="markWebhookDirty()"> Auto-Build Failed
+                                    </label>
+                                    <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
+                                        <input type="checkbox" class="webhook-event-cb" value="video_build_completed" onchange="markWebhookDirty()"> Video Build Ready
+                                    </label>
+                                    <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
+                                        <input type="checkbox" class="webhook-event-cb" value="video_build_failed" onchange="markWebhookDirty()"> Video Build Failed
+                                    </label>
                                 </div>
                             </div>
                             <div class="webhook-actions">
                                 <button class="btn btn-secondary compare-btn" onclick="testWebhook()">Test Webhook</button>
                                 <button class="btn btn-accent" id="webhook-save-btn" onclick="saveWebhookSettings()" disabled>Save</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ntfy Notifications Section -->
+                    <div class="settings-section">
+                        <h3>ntfy Notifications</h3>
+                        <p class="settings-description">
+                            Push notifications to your phone via <a href="https://ntfy.sh" target="_blank" rel="noopener" style="color: var(--primary-color);">ntfy</a> — works with ntfy.sh or a self-hosted server. The events selected in the section above apply here too.
+                        </p>
+                        <div class="webhook-settings">
+                            <div class="webhook-row">
+                                <label class="webhook-label">Enabled</label>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="ntfy-enabled" onchange="markNtfyDirty()">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="ntfy-server">Server</label>
+                                <input type="text" id="ntfy-server" class="form-control webhook-input" placeholder="https://ntfy.sh" oninput="markNtfyDirty()">
+                            </div>
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="ntfy-topic">Topic</label>
+                                <input type="text" id="ntfy-topic" class="form-control webhook-input" placeholder="meteocam-alerts" oninput="markNtfyDirty()">
+                            </div>
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="ntfy-token">Access Token <small style="color:var(--text-secondary);font-weight:normal;">(optional)</small></label>
+                                <input type="password" id="ntfy-token" class="form-control webhook-input" placeholder="tk_…" autocomplete="off" oninput="markNtfyDirty()">
+                            </div>
+                            <div class="webhook-actions">
+                                <button class="btn btn-secondary compare-btn" onclick="testNtfy()">Test Notification</button>
+                                <button class="btn btn-accent" id="ntfy-save-btn" onclick="saveNtfySettings()" disabled>Save</button>
                             </div>
                         </div>
                     </div>
@@ -754,6 +799,55 @@
                 </div>
 
                 <div class="form-section">
+                    <div class="form-section-title">Weather &amp; Alerts</div>
+                    <p class="settings-description" style="margin-bottom:0.75rem;">
+                        Set a location to use weather variables in overlays (e.g. {temp} {wind} {conditions}) plus {sunrise}/{sunset}, and to optionally capture only during daylight. Weather data comes from Open-Meteo and needs no account.
+                    </p>
+                    <div class="form-row">
+                        <div class="form-group flex-1">
+                            <label>Search Location <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(fills lat/lon below)</small></label>
+                            <input type="text" id="geo_query" class="form-control" placeholder="City or town…"
+                                   onkeydown="if(event.key==='Enter'){event.preventDefault();searchLocation('geo_query','geo-results','job_latitude','job_longitude');}">
+                        </div>
+                        <div class="form-group" style="flex:0 0 auto; align-self:flex-end; padding-bottom:0.35rem;">
+                            <button type="button" class="btn btn-secondary compare-btn" onclick="searchLocation('geo_query','geo-results','job_latitude','job_longitude')">Search</button>
+                        </div>
+                    </div>
+                    <div id="geo-results" style="display:none; margin-bottom:0.5rem;"></div>
+                    <div class="form-row">
+                        <div class="form-group flex-1">
+                            <label>Latitude</label>
+                            <input type="number" step="any" min="-90" max="90" id="job_latitude" class="form-control" placeholder="50.0755">
+                        </div>
+                        <div class="form-group flex-1">
+                            <label>Longitude</label>
+                            <input type="number" step="any" min="-180" max="180" id="job_longitude" class="form-control" placeholder="14.4378">
+                        </div>
+                        <div class="form-group" style="flex:0 0 auto; align-self:flex-end; padding-bottom:0.35rem;">
+                            <button type="button" class="btn btn-secondary compare-btn" onclick="previewWeather('job_latitude','job_longitude','weather-preview')">Test Weather</button>
+                        </div>
+                    </div>
+                    <div id="weather-preview" class="info-box" style="display:none; margin-bottom:0.75rem;"></div>
+                    <div class="form-group">
+                        <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; margin:0;">
+                            <input type="checkbox" id="daylight_only" style="cursor:pointer;">
+                            <span><strong>Daylight Only</strong></span>
+                            <small style="color:var(--text-secondary); font-weight:normal;">capture between sunrise and sunset instead of a fixed time window</small>
+                        </label>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label style="display:flex; align-items:baseline; gap:0.5rem;">
+                            Stale Capture Alert
+                            <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(minutes; 0 = off)</small>
+                        </label>
+                        <input type="number" id="stale_alert_minutes" class="form-control" min="0" max="10080" value="0" style="width: 120px;">
+                        <small style="color: var(--text-secondary); display: block; margin-top: 0.35rem;">
+                            Notify when an active job hasn't produced a new snapshot for this long (camera offline, stream hung, …).
+                        </small>
+                    </div>
+                </div>
+
+                <div class="form-section">
                     <div class="form-section-title">Auto Build</div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0.5rem;">
@@ -801,6 +895,19 @@
                                     <option value="high">High</option>
                                     <option value="maximum">Maximum</option>
                                 </select>
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group flex-1">
+                                <label>Encoder</label>
+                                <select id="auto_build_encoder" class="form-control">
+                                    <option value="auto">Auto (best available)</option>
+                                </select>
+                                <small id="encoder-hint" style="color:var(--text-secondary); display:block; margin-top:0.25rem;"></small>
+                            </div>
+                            <div class="form-group flex-1">
+                                <label>Target Length <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(seconds; 0 = use FPS)</small></label>
+                                <input type="number" id="auto_build_target_seconds" class="form-control" min="0" max="86400" value="0">
                             </div>
                         </div>
                         <div id="create-ab-overlay-container"></div>
@@ -895,6 +1002,16 @@
                     <div class="form-group" style="flex: 0.75;">
                         <label>Framerate (FPS) *</label>
                         <input type="number" id="video_framerate" class="form-control" min="1" value="30" required>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label>Encoder</label>
+                        <select id="video_encoder" class="form-control">
+                            <option value="auto">Auto (best available)</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="flex: 0.9;">
+                        <label>Target Length <small style="color:var(--text-secondary);font-weight:normal;font-size:0.7rem;">(s; 0 = FPS)</small></label>
+                        <input type="number" id="video_target_seconds" class="form-control" min="0" max="86400" value="0" oninput="updateVideoDurationEstimate()">
                     </div>
                     <div class="form-group" style="flex: 1.5;">
                         <label>Estimated Duration</label>

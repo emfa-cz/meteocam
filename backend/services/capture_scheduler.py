@@ -13,7 +13,7 @@ from ..database import get_db, dict_from_row
 from ..utils import get_now, to_iso, parse_iso
 from .image_capture import capture_image
 from .job_state import calculate_job_state, should_execute_capture
-from .webhook import send_webhook_event
+from .notifications import send_event
 from .auto_builder import check_auto_builds, reset_stuck_auto_builds
 from .retention import check_retention
 from .event_service import add_event
@@ -32,6 +32,7 @@ class CaptureScheduler:
         self.captures_in_progress: set = set()  # Track job_ids currently being captured to prevent duplicates
         self.executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="capture-worker")  # Parallel capture execution
         self._lock = threading.Lock()  # Lock for thread-safe operations on shared data
+        self.stale_notified: set = set()  # job_ids already alerted as stale (cleared on a fresh capture)
     
     def is_capture_in_progress(self, job_id: int) -> bool:
         """Check if a capture is currently in progress for a given job"""
@@ -237,6 +238,13 @@ class CaptureScheduler:
         # PHASE 3: Execute captures in parallel
         if jobs_to_capture:
             self._execute_captures_parallel(jobs_to_capture, now)
+
+        # PHASE 3.5: Alert on active jobs that went quiet (after captures, so
+        # a freshly captured frame re-arms the alert first)
+        try:
+            self._check_stale_captures(now)
+        except Exception as e:
+            logger.error(f"Error checking stale captures: {e}", exc_info=True)
         
         # PHASE 4: Check auto-builds (runs in its own daemon threads)
         try:
@@ -250,6 +258,57 @@ class CaptureScheduler:
         except Exception as e:
             logger.error(f"Error applying snapshot retention: {e}", exc_info=True)
     
+    def _check_stale_captures(self, now: datetime) -> None:
+        """Notify once when an active job stops producing snapshots.
+
+        A job is 'stale' when its configured stale window (per-job minutes)
+        has passed since its newest snapshot while the scheduler still
+        considers it active — i.e. it should be capturing but isn't (camera
+        offline, stream hung, ...). Alerts fire once per stale episode; the
+        next successful capture re-arms them.
+        """
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT j.id, j.name, j.stale_alert_minutes,
+                       COALESCE(
+                           (SELECT MAX(c.captured_at) FROM captures c WHERE c.job_id = j.id),
+                           j.start_datetime
+                       ) AS last_capture
+                FROM jobs j
+                WHERE j.status = 'active'
+                  AND COALESCE(j.stale_alert_minutes, 0) > 0
+            """)
+            rows = cursor.fetchall()
+
+        for row in rows:
+            job_id, job_name, minutes, last_capture = row[0], row[1], row[2], row[3]
+            if job_id in self.stale_notified:
+                continue
+            try:
+                last_dt = parse_iso(last_capture) if last_capture else None
+            except Exception:
+                continue
+            if last_dt is None:
+                continue
+
+            age_minutes = (now - last_dt).total_seconds() / 60.0
+            if age_minutes < minutes:
+                continue
+
+            self.stale_notified.add(job_id)
+            logger.warning(
+                f"Job {job_id} ({job_name}): no new snapshot for "
+                f"{age_minutes:.0f} min (threshold {minutes} min)"
+            )
+            send_event('stale_capture', job_name, job_id,
+                       error_message=f"{age_minutes:.0f} minutes")
+            add_event(
+                f"Stale capture: no new snapshot from '{job_name}' for "
+                f"{age_minutes:.0f} minutes",
+                "job", {"job_id": job_id, "stale_minutes": minutes},
+            )
+
     def _execute_captures_parallel(self, jobs: list, capture_time: datetime):
         """Execute multiple captures in parallel using ThreadPoolExecutor"""
         logger.debug(f"Executing {len(jobs)} capture(s) in parallel")
@@ -281,6 +340,7 @@ class CaptureScheduler:
             if success:
                 prev_failures = self.failure_counts.get(job_id, 0)
                 self.failure_counts[job_id] = 0
+                self.stale_notified.discard(job_id)  # re-arm the stale alert
                 logger.debug(f"Successfully captured image for job {job_id}: {job['name']}")
                 was_in_warning = prev_failures >= threshold
             else:
@@ -298,7 +358,7 @@ class CaptureScheduler:
                         )
                     # Fire webhook when threshold is first reached
                     if consecutive_failures == threshold:
-                        send_webhook_event('warning', job['name'], job_id, consecutive_failures, error_message)
+                        send_event('warning', job['name'], job_id, consecutive_failures, error_message)
                 else:
                     with get_db() as conn:
                         cursor = conn.cursor()
@@ -320,7 +380,7 @@ class CaptureScheduler:
                         (f"Exception during capture: {str(e)} (after {consecutive_failures} consecutive failures)", job_id)
                     )
                 if consecutive_failures == threshold:
-                    send_webhook_event('warning', job['name'], job_id, consecutive_failures, str(e))
+                    send_event('warning', job['name'], job_id, consecutive_failures, str(e))
         finally:
             # Calculate next capture using context-aware calculator
             with get_db() as conn:
@@ -346,13 +406,13 @@ class CaptureScheduler:
                         (new_status, to_iso(next_capture) if next_capture else None, to_iso(capture_time), job_id)
                     )
                     
-                    # Send deferred webhook events now that we know the final status
+                    # Send deferred notifications now that we know the final status
                     if new_status == 'completed' and job.get('status') != 'completed':
-                        send_webhook_event('completed', job['name'], job_id)
+                        send_event('completed', job['name'], job_id)
                         add_event(f"Job '{job['name']}' completed", "job", {"job_id": job_id})
                         self.failure_counts.pop(job_id, None)
                     elif was_in_warning:
-                        send_webhook_event('recovered', job['name'], job_id)
+                        send_event('recovered', job['name'], job_id)
                     
                     # Update in-memory queue
                     if new_status == 'active' and next_capture:

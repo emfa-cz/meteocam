@@ -1,4 +1,6 @@
 """Overlay render targets: config parsing, companion files, snapshot baking."""
+import json
+
 from PIL import Image
 
 from backend.helpers.file_helpers import delete_capture_file, overlay_companion_path
@@ -110,3 +112,57 @@ def test_delete_capture_file_removes_companion(tmp_path):
 
     assert not src.exists()
     assert not twin.exists()
+
+
+# ─── Watermark ───
+
+def test_config_is_active_text_or_watermark():
+    assert not text_overlay.config_is_active(None)
+    assert not text_overlay.config_is_active({'enabled': False, 'text': 'x'})
+    assert not text_overlay.config_is_active({'enabled': True, 'text': '  '})
+    assert text_overlay.config_is_active({'enabled': True, 'text': 'hi'})
+    assert text_overlay.config_is_active(
+        {'enabled': True, 'text': '', 'watermark': {'enabled': True}}
+    )
+
+
+def test_job_overlay_config_accepts_watermark_only():
+    raw = json.dumps({'enabled': True, 'text': '', 'watermark': {'enabled': True}})
+    config = text_overlay.job_overlay_config({'auto_build_text_overlay': raw})
+    assert config is not None
+
+
+def test_render_watermark_marks_the_chosen_corner():
+    img = Image.new('RGB', (320, 200), (255, 255, 255))
+    result = text_overlay.render_watermark(
+        img, {'enabled': True, 'position': 'bottom-right', 'size': 25, 'opacity': 1.0}
+    )
+
+    assert result.size == (320, 200)
+    w, h = result.size
+    data = result.convert('RGB').tobytes()
+
+    def has_ink(x0, x1, y0, y1):
+        return any(
+            data[(y * w + x) * 3:(y * w + x) * 3 + 3] != b'\xff\xff\xff'
+            for y in range(y0, y1) for x in range(x0, x1)
+        )
+
+    assert has_ink(w // 2, w, h // 2, h), "bottom-right quadrant should contain the logo"
+    assert not has_ink(0, w // 4, 0, h // 4), "top-left quadrant should stay clean"
+
+
+def test_bake_overlay_with_watermark_only(tmp_path):
+    src = tmp_path / 'img.jpg'
+    Image.new('RGB', (200, 120), (255, 255, 255)).save(src)
+
+    config = {
+        'enabled': True,
+        'text': '',
+        'watermark': {'enabled': True, 'position': 'top-left', 'size': 20, 'opacity': 0.8},
+    }
+    result = text_overlay.bake_overlay_to_file(str(src), config, {})
+
+    assert result == str(src)
+    with Image.open(src) as baked:
+        assert baked.size == (200, 120)

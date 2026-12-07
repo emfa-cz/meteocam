@@ -161,6 +161,10 @@ app.add_middleware(SecurityHeadersMiddleware)
 from .routers import auth_router
 app.include_router(auth_router.router, prefix="/api/auth", tags=["auth"])
 
+# Weather lookups for job locations (current conditions, city search)
+from .routers import weather
+app.include_router(weather.router, prefix="/api/weather", tags=["weather"], dependencies=[Depends(verify_api_key)])
+
 # Import router (separate for upload size limit)
 from .routers import import_router
 app.include_router(

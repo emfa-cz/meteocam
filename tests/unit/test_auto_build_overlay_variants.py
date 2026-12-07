@@ -47,12 +47,15 @@ def _run_with_fake_processor(monkeypatch, job, now):
 
     def fake_process(video_id, job_dict, resolution, framerate, quality,
                      start_capture_id, end_capture_id, start_time, end_time,
-                     output_path, text_overlay=None, use_snapshot_overlays=False):
+                     output_path, text_overlay=None, use_snapshot_overlays=False,
+                     encoder=None):
         calls.append({
             "video_id": video_id,
             "resolution": resolution,
             "text_overlay": text_overlay,
             "use_snapshot_overlays": use_snapshot_overlays,
+            "encoder": encoder,
+            "framerate": framerate,
         })
         with get_db() as conn:
             conn.execute(
@@ -126,3 +129,28 @@ def test_both_target_creates_clean_and_overlay_videos(isolated_db, captures_base
     assert not rows[0]["name"].endswith("_overlay")
     assert rows[1]["name"].endswith("_overlay")
     assert all(r["status"] == "completed" for r in rows)
+
+
+def test_target_seconds_computes_framerate(isolated_db, captures_base, videos_base, monkeypatch):
+    now = get_now()
+    job = _setup_job("timelapse", now)
+
+    with get_db() as conn:
+        # 39 extra frames + the setup frame = 40; 40 frames over a 10 s target = 4 fps
+        for i in range(39):
+            conn.execute(
+                "INSERT INTO captures (job_id, file_path, file_size, captured_at) VALUES (?, ?, 1, ?)",
+                (job["id"], f"1_overlayjob/x{i}.jpg", to_iso(now - timedelta(minutes=29 - i % 29))),
+            )
+        conn.execute(
+            "UPDATE jobs SET auto_build_target_seconds = 10, auto_build_fps = 30 WHERE id = ?",
+            (job["id"],),
+        )
+        conn.commit()
+        job = dict(conn.execute("SELECT * FROM jobs WHERE id = ?", (job["id"],)).fetchone())
+
+    calls = _run_with_fake_processor(monkeypatch, job, now)
+
+    assert len(calls) == 1
+    assert calls[0]["framerate"] == 4
+    assert calls[0]["encoder"] == "auto"

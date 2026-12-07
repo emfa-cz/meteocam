@@ -3,12 +3,13 @@ Context-aware job state calculator - single source of truth
 Replaces the circular dependencies between time_window.py, state_manager.py, and scheduler
 """
 from typing import Optional, Tuple, Literal
-from datetime import datetime, timedelta, time
+from datetime import datetime, timedelta, time, date
 import logging
 
 from zoneinfo import ZoneInfo
 
 from ..utils import to_iso, parse_iso, get_local_timezone
+from .sun import sunrise_sunset, is_daylight, is_polar_day
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,103 @@ def parse_time_string(time_str: str) -> time:
     """Parse HH:MM time string to time object"""
     parts = time_str.split(':')
     return time(int(parts[0]), int(parts[1]))
+
+
+# ---------------------------------------------------------------------------
+# Capture windows: fixed HH:MM windows and location-driven daylight windows
+# ---------------------------------------------------------------------------
+
+def window_mode(job: dict) -> str:
+    """Which capture window applies to a job: 'daylight', 'fixed' or 'none'.
+
+    Daylight mode wins when enabled and a location is set; a job with
+    `daylight_only` but no coordinates falls back to its fixed window (or no
+    window at all) rather than being silently captured around the clock.
+    """
+    if (job.get('daylight_only')
+            and job.get('latitude') is not None
+            and job.get('longitude') is not None):
+        return 'daylight'
+    if job.get('time_window_enabled'):
+        return 'fixed'
+    return 'none'
+
+
+def is_dt_in_window(job: dict, dt: datetime) -> bool:
+    """Whether captures are allowed at this instant (no window = always).
+
+    Daylight mode tests the sun's elevation at the exact moment, which
+    sidesteps window bookkeeping around sunrise/sunset entirely.
+    """
+    mode = window_mode(job)
+    if mode == 'none':
+        return True
+    if mode == 'daylight':
+        return is_daylight(dt, job['latitude'], job['longitude'])
+    start_time = parse_time_string(job['time_window_start'])
+    end_time = parse_time_string(job['time_window_end'])
+    return is_time_in_window(dt.time(), start_time, end_time)
+
+
+def _daylight_bounds(job: dict, day: date, tz):
+    """(first_light, last_light) datetimes for a local day, or None when the
+    sun never rises (polar night). Polar day returns the whole day."""
+    times = sunrise_sunset(day, job['latitude'], job['longitude'], tz)
+    if times:
+        return times
+    if is_polar_day(day, job['latitude'], job['longitude'], tz):
+        return (
+            datetime.combine(day, time(0, 0), tzinfo=tz),
+            datetime.combine(day, time(23, 59, 59), tzinfo=tz),
+        )
+    return None
+
+
+def next_daylight_open(job: dict, reference_time: datetime) -> datetime:
+    """When captures are next allowed under daylight mode — used as the
+    sleeping status' wake-up hint."""
+    if is_daylight(reference_time, job['latitude'], job['longitude']):
+        return reference_time
+    tz = reference_time.tzinfo or get_local_timezone()
+    for offset in range(0, 8):
+        day = reference_time.date() + timedelta(days=offset)
+        bounds = _daylight_bounds(job, day, tz)
+        if not bounds or bounds[1] < reference_time:
+            continue
+        return bounds[0] if bounds[0] > reference_time else reference_time
+    # Polar night: nothing opens within a week — check again tomorrow
+    return reference_time + timedelta(days=1)
+
+
+def find_next_capture_in_daylight(job: dict, reference_time: datetime,
+                                  max_days: int = 365) -> Optional[datetime]:
+    """First capture on the schedule grid that falls inside a daylight window."""
+    end_dt = parse_iso(job['end_datetime']) if job.get('end_datetime') else None
+    tz = reference_time.tzinfo or get_local_timezone()
+    base_date = reference_time.date()
+
+    for day_offset in range(max_days):
+        day = base_date + timedelta(days=day_offset)
+        bounds = _daylight_bounds(job, day, tz)
+        if not bounds:
+            continue
+        window_start, window_end = bounds
+
+        if end_dt and window_start > end_dt:
+            return None
+
+        search_time = max(window_start, reference_time) - timedelta(seconds=1)
+        for _ in range(1000):
+            candidate = calculate_next_capture_on_grid(job, search_time)
+            if candidate is None:
+                return None
+            if candidate > window_end:
+                break
+            if is_dt_in_window(job, candidate):
+                return candidate
+            search_time = candidate
+
+    return None
 
 
 def calculate_next_window_start(reference_time: datetime, start_time: time, end_time: time) -> datetime:
@@ -238,16 +336,19 @@ def calculate_job_state(
         # If pending capture is after the last capture (or no captures yet), it hasn't been executed
         if not last_captured or pending_capture_time > last_captured:
             # Pending capture hasn't been executed yet - validate it's still valid
-            if job.get('time_window_enabled'):
-                start_time = parse_time_string(job['time_window_start'])
-                end_time = parse_time_string(job['time_window_end'])
-                
+            mode = window_mode(job)
+            if mode != 'none':
                 # Check BOTH: pending capture is in window AND we're currently in (or very close to) that window
-                pending_in_window = is_time_in_window(pending_capture_time.time(), start_time, end_time)
-                current_in_window = is_time_in_window(reference_time.time(), start_time, end_time)
-                
-                # For same-minute windows, only allow execution during that exact minute
-                if start_time == end_time and pending_in_window:
+                pending_in_window = is_dt_in_window(job, pending_capture_time)
+                current_in_window = is_dt_in_window(job, reference_time)
+
+                # For same-minute fixed windows, only allow execution during that exact minute
+                same_minute = False
+                if mode == 'fixed':
+                    start_time = parse_time_string(job['time_window_start'])
+                    end_time = parse_time_string(job['time_window_end'])
+                    same_minute = start_time == end_time
+                if same_minute and pending_in_window:
                     # Calculate when this specific window opens and closes
                     window_start = datetime.combine(pending_capture_time.date(), start_time)
                     if pending_capture_time.tzinfo:
@@ -261,7 +362,7 @@ def calculate_job_state(
                         # Outside the window - missed it, recalculate for next window
                         pass  # Fall through to recalculation
                 elif pending_in_window and current_in_window:
-                    # Normal window - both pending and current are in window
+                    # Both the pending and the current time are inside the window
                     return ('active', pending_capture_time, f'Pending capture at {to_iso(pending_capture_time)}')
                 else:
                     # Outside window - recalculate
@@ -284,43 +385,64 @@ def calculate_job_state(
     if next_capture is None:
         return ('completed', None, 'No more captures scheduled')
     
-    # Apply time window logic if enabled
-    if job.get('time_window_enabled'):
-        start_time = parse_time_string(job['time_window_start'])
-        end_time = parse_time_string(job['time_window_end'])
-        
-        # Check if we are CURRENTLY in the time window
-        current_in_window = is_time_in_window(reference_time.time(), start_time, end_time)
-        next_capture_in_window = is_time_in_window(next_capture.time(), start_time, end_time)
-        
+    # Apply capture window logic (fixed time window or daylight hours)
+    mode = window_mode(job)
+    if mode != 'none':
+        # Check if we are CURRENTLY inside the window and whether the next
+        # grid capture also falls inside it
+        current_in_window = is_dt_in_window(job, reference_time)
+        next_capture_in_window = is_dt_in_window(job, next_capture)
+
         if current_in_window and next_capture_in_window:
             # We're in the window now and next capture is also in window - job is active
             return ('active', next_capture, f'Active, next capture at {to_iso(next_capture)}')
-        else:
-            # Either we're outside window, or next capture is outside window
-            # Calculate when window next opens
-            next_window_start = calculate_next_window_start(reference_time, start_time, end_time)
-            
-            # Find first capture that falls within the window
-            window_capture = find_next_capture_in_window(job, next_window_start, start_time, end_time)
-            
+
+        if mode == 'daylight':
+            # Find the first grid capture that falls inside a daylight window
+            window_capture = find_next_capture_in_daylight(job, reference_time)
+
             if window_capture is None:
                 if not end_dt or end_dt > reference_time:
-                    # end_datetime is still in the future — grid may not align with
-                    # the window, but the job is NOT done. Stay sleeping and let the
-                    # scheduler re-evaluate. Use the next window start as a wake-up hint.
+                    reopen = next_daylight_open(job, reference_time)
                     remaining = f"{(end_dt - reference_time).days} days" if end_dt else "indefinitely"
                     logger.warning(
                         f"Job '{job.get('name', '?')}': no grid capture aligns with "
-                        f"time window within search period, but job runs for "
+                        f"daylight hours within search period, but job runs for "
                         f"{remaining}. Staying sleeping."
                     )
-                    return ('sleeping', next_window_start,
-                            f'No capture aligned with window yet, re-checking at {to_iso(next_window_start)}')
+                    return ('sleeping', reopen,
+                            f'No capture aligned with daylight hours yet, re-checking at {to_iso(reopen)}')
                 # end_datetime has passed or is None with no captures — truly completed
                 return ('completed', None, 'No more captures before job ends')
-            
-            return ('sleeping', window_capture, f'Outside time window, next capture at {to_iso(window_capture)}')
+
+            return ('sleeping', window_capture, f'Outside daylight hours, next capture at {to_iso(window_capture)}')
+
+        # Fixed HH:MM window — calculate when the window next opens and find
+        # the first capture that falls within it
+        start_time = parse_time_string(job['time_window_start'])
+        end_time = parse_time_string(job['time_window_end'])
+        next_window_start = calculate_next_window_start(reference_time, start_time, end_time)
+        
+        # Find first capture that falls within the window
+        window_capture = find_next_capture_in_window(job, next_window_start, start_time, end_time)
+        
+        if window_capture is None:
+            if not end_dt or end_dt > reference_time:
+                # end_datetime is still in the future — grid may not align with
+                # the window, but the job is NOT done. Stay sleeping and let the
+                # scheduler re-evaluate. Use the next window start as a wake-up hint.
+                remaining = f"{(end_dt - reference_time).days} days" if end_dt else "indefinitely"
+                logger.warning(
+                    f"Job '{job.get('name', '?')}': no grid capture aligns with "
+                    f"time window within search period, but job runs for "
+                    f"{remaining}. Staying sleeping."
+                )
+                return ('sleeping', next_window_start,
+                        f'No capture aligned with window yet, re-checking at {to_iso(next_window_start)}')
+            # end_datetime has passed or is None with no captures — truly completed
+            return ('completed', None, 'No more captures before job ends')
+        
+        return ('sleeping', window_capture, f'Outside time window, next capture at {to_iso(window_capture)}')
     
     # No time window - job is active if there's a next capture
     return ('active', next_capture, f'Active, next capture at {to_iso(next_capture)}')
@@ -351,12 +473,9 @@ def should_execute_capture(job: dict, scheduled_time: datetime, current_time: da
     if end_dt and scheduled_time > end_dt:
         return (False, 'Scheduled after job end')
     
-    # For time-windowed jobs, verify scheduled time was within window
-    if job.get('time_window_enabled'):
-        start_time = parse_time_string(job['time_window_start'])
-        end_time = parse_time_string(job['time_window_end'])
-        
-        if not is_time_in_window(scheduled_time.time(), start_time, end_time):
-            return (False, 'Scheduled time was outside time window')
+    # For windowed jobs (fixed time window or daylight hours), verify the
+    # scheduled time was inside the window
+    if window_mode(job) != 'none' and not is_dt_in_window(job, scheduled_time):
+        return (False, 'Scheduled time was outside the capture window')
     
     return (True, 'Valid capture')

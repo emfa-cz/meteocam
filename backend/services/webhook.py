@@ -61,6 +61,42 @@ def send_webhook_event(event: str, job_name: str, job_id: int,
     thread.start()
 
 
+def build_event_message(event: str, job_name: str, failure_count: int = 0,
+                        error_message: str = '', detail: str = '') -> tuple[str, str]:
+    """(title, message) for an event — shared by every notification channel."""
+    if event == 'warning':
+        title = f"Capture Alert: {job_name}"
+        message = f"{job_name} has failed {failure_count} consecutive captures. Last error: {error_message}"
+    elif event == 'completed':
+        title = f"Job Completed: {job_name}"
+        message = f"{job_name} has completed its scheduled capture period."
+    elif event == 'recovered':
+        title = f"Job Recovered: {job_name}"
+        message = f"{job_name} has recovered after previous capture failures."
+    elif event == 'stale_capture':
+        title = f"Stale Capture: {job_name}"
+        message = f"{job_name} has not captured a new snapshot for {detail or error_message or 'a while'}."
+    elif event == 'auto_build_complete':
+        title = f"Auto-Build Complete: {job_name}"
+        message = f"{job_name} has finished building an automatic timelapse video."
+    elif event == 'auto_build_failed':
+        title = f"Auto-Build Failed: {job_name}"
+        message = f"{job_name} failed to build its automatic timelapse video."
+    elif event == 'video_build_completed':
+        title = f"Video Ready: {job_name}"
+        message = f"{job_name} finished building {detail or 'a timelapse video'}."
+    elif event == 'video_build_failed':
+        title = f"Video Build Failed: {job_name}"
+        message = f"{job_name} failed to build {detail or 'a timelapse video'}."
+    elif event == 'retention_cleanup':
+        title = f"Retention Cleanup: {job_name}"
+        message = f"Expired snapshots older than the retention window were deleted from {job_name}."
+    else:
+        title = f"Meteocam: {job_name}"
+        message = f"Event '{event}' for {job_name}."
+    return title, message
+
+
 def _send_webhook_event_sync(event: str, job_name: str, job_id: int,
                              failure_count: int, error_message: str):
     """Synchronously send a webhook notification."""
@@ -77,24 +113,7 @@ def _send_webhook_event_sync(event: str, job_name: str, job_id: int,
             return
 
     # Generate title and message based on event type
-    if event == 'warning':
-        title = f"Capture Alert: {job_name}"
-        message = f"{job_name} has failed {failure_count} consecutive captures. Last error: {error_message}"
-    elif event == 'completed':
-        title = f"Job Completed: {job_name}"
-        message = f"{job_name} has completed its scheduled capture period."
-    elif event == 'recovered':
-        title = f"Job Recovered: {job_name}"
-        message = f"{job_name} has recovered after previous capture failures."
-    elif event == 'auto_build_complete':
-        title = f"Auto-Build Complete: {job_name}"
-        message = f"{job_name} has finished building an automatic timelapse video."
-    elif event == 'retention_cleanup':
-        title = f"Retention Cleanup: {job_name}"
-        message = f"Expired snapshots older than the retention window were deleted from {job_name}."
-    else:
-        title = f"Meteocam: {job_name}"
-        message = f"Event '{event}' for {job_name}."
+    title, message = build_event_message(event, job_name, failure_count, error_message)
 
     template = settings['webhook_payload_template'] or DEFAULT_PAYLOAD_TEMPLATE
 

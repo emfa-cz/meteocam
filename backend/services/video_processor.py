@@ -78,7 +78,8 @@ def process_video(
     end_time: Optional[str],
     output_path: str,
     text_overlay: Optional[Dict[str, Any]] = None,
-    use_snapshot_overlays: bool = False
+    use_snapshot_overlays: bool = False,
+    encoder: Optional[str] = None
 ):
     """
     Process a timelapse video from captured images
@@ -98,6 +99,8 @@ def process_video(
         use_snapshot_overlays: Build from the overlay-baked twins of the
             captures (falling back to the clean file where no twin exists)
             instead of applying `text_overlay` during this build.
+        encoder: ffmpeg encoder to use ('auto' picks the best available
+            hardware encoder, falling back to software x264).
     """
     try:
         logger.info(f"Starting video processing for video_id={video_id}")
@@ -160,10 +163,8 @@ def process_video(
         overlay_dir = None
         # Snapshot overlays are already burned into the files on disk, so this
         # build only has to pick the right file per capture — never re-render.
-        use_overlay = (
-            not use_snapshot_overlays
-            and text_overlay and text_overlay.get('enabled') and text_overlay.get('text')
-        )
+        from .text_overlay import config_is_active
+        use_overlay = not use_snapshot_overlays and config_is_active(text_overlay)
 
         # 'native' output: probe the first frame so the video record reports
         # its real dimensions instead of the placeholder value.
@@ -193,6 +194,7 @@ def process_video(
                 temp_dir=overlay_dir,
                 total_frames=total_frames,
                 progress_callback=overlay_progress,
+                job=job_dict,
             )
             
             if not overlay_paths:
@@ -224,33 +226,38 @@ def process_video(
         try:
             # Ensure output directory exists
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
-            
-            # Map quality to CRF values (lower = better quality)
-            quality_map = {
-                'low': '28',
-                'medium': '23',
-                'high': '18',
-                'maximum': '0'
-            }
-            crf = quality_map.get(quality, '23')
-            
+
+            # Resolve the encoder: 'auto' picks the best working hardware
+            # encoder (NVENC/QSV/VAAPI/V4L2), otherwise software x264.
+            from . import encoders as encoders_module
+            encoder_id = encoders_module.resolve(encoder)
+            with get_db() as conn:
+                conn.execute(
+                    "UPDATE processed_videos SET encoder = ? WHERE id = ?",
+                    (encoder_id, video_id),
+                )
+            logger.info(f"Video {video_id}: using encoder {encoder_id} (requested: {encoder or 'auto'})")
+
             # Build ffmpeg command
             cmd = [
                 'ffmpeg',
                 '-loglevel', 'info',
+            ]
+            cmd += encoders_module.extra_input_args(encoder_id)
+            cmd += [
                 '-f', 'concat',
                 '-safe', '0',
                 '-i', list_file,
             ]
             scale_filter = _scale_filter(resolution)
+            scale_filter = encoders_module.append_video_filters(encoder_id, scale_filter)
             if scale_filter:
                 cmd += ['-vf', scale_filter]
+            cmd += ['-r', str(framerate)]
+            cmd += encoders_module.codec_args(encoder_id, quality)
+            if encoders_module.needs_pixel_format(encoder_id):
+                cmd += ['-pix_fmt', 'yuv420p']
             cmd += [
-                '-r', str(framerate),
-                '-c:v', 'libx264',
-                '-crf', crf,
-                '-preset', 'medium',
-                '-pix_fmt', 'yuv420p',
                 '-y',
                 output_path
             ]
@@ -419,19 +426,37 @@ def _update_video_status(video_id: int, status: str, progress: float, message: s
     logger.info(f"Video {video_id} status: {status} - {message}")
     if status == 'failed':
         add_event(f"Video build failed (ID: {video_id})", "video", {"video_id": video_id, "error": message[:100]})
+        # Manual builds notify here; auto-build failures are reported by the
+        # auto-builder with its own event.
+        try:
+            with get_db() as conn:
+                row = conn.execute(
+                    "SELECT name, job_name, job_id, build_source FROM processed_videos WHERE id = ?",
+                    (video_id,)
+                ).fetchone()
+            if row and (row[3] or 'manual') != 'auto':
+                from .notifications import send_event
+                send_event('video_build_failed', row[1] or row[0], row[2],
+                           error_message=message)
+        except Exception as e:
+            logger.debug(f"Could not notify about failed build: {e}")
 
 
 def _update_video_completed(video_id: int, file_size: int, total_frames: int, duration_seconds: float):
     """Mark video as completed with final metadata"""
     from .state_manager import update_video_state
     from ..helpers.file_helpers import resolve_video_path
-    
+
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT name, file_path FROM processed_videos WHERE id = ?", (video_id,))
+        cursor.execute(
+            "SELECT name, file_path, job_name, job_id, build_source FROM processed_videos WHERE id = ?",
+            (video_id,)
+        )
         row = cursor.fetchone()
         video_name, video_path = row[0], resolve_video_path(row[1])
-    
+        job_name, job_id, build_source = row[2], row[3], row[4]
+
     update_video_state(
         video_id,
         'completed',
@@ -446,6 +471,16 @@ def _update_video_completed(video_id: int, file_size: int, total_frames: int, du
     
     logger.info(f"Completed video '{video_name}' (ID: {video_id}) - Frames: {total_frames}, Duration: {duration_seconds:.2f}s, Size: {file_size / (1024*1024):.2f}MB")
     add_event(f"Video '{video_name}' build completed", "video", {"video_id": video_id})
+
+    # Manual builds notify here; auto-build completion is reported by the
+    # auto-builder itself (which knows whether *all* variants succeeded).
+    if (build_source or 'manual') != 'auto':
+        try:
+            from .notifications import send_event
+            send_event('video_build_completed', job_name or video_name, job_id,
+                       detail=f"\u201c{video_name}\u201d")
+        except Exception as e:
+            logger.debug(f"Could not notify about completed build: {e}")
 
 
 def generate_thumbnail(video_id: int, video_path: str):

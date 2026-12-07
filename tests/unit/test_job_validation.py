@@ -41,3 +41,32 @@ def test_video_build_rejects_malformed_resolution():
 def test_job_accepts_native_auto_build_resolution():
     job = JobCreate(**BASE_JOB, interval_seconds=60, auto_build_resolution="native")
     assert job.auto_build_resolution == "native"
+
+
+def test_job_location_and_alert_fields():
+    job = JobCreate(
+        **BASE_JOB, interval_seconds=60,
+        latitude=50.0755, longitude=14.4378, daylight_only=True,
+        stale_alert_minutes=120, auto_build_encoder="h264_nvenc",
+        auto_build_target_seconds=60,
+    )
+    assert job.latitude == 50.0755 and job.daylight_only is True
+
+
+def test_job_location_bounds_rejected():
+    with pytest.raises(ValidationError):
+        JobCreate(**BASE_JOB, interval_seconds=60, latitude=91)
+    with pytest.raises(ValidationError):
+        JobCreate(**BASE_JOB, interval_seconds=60, longitude=-181)
+    with pytest.raises(ValidationError):
+        JobCreate(**BASE_JOB, interval_seconds=60, stale_alert_minutes=-1)
+    with pytest.raises(ValidationError):
+        JobCreate(**BASE_JOB, interval_seconds=60, auto_build_encoder="h265")
+
+
+def test_video_build_encoder_field():
+    video = VideoCreate(job_id=1, name="Build")
+    assert video.encoder == "auto"
+    assert VideoCreate(job_id=1, name="Build", encoder="h264_vaapi").encoder == "h264_vaapi"
+    with pytest.raises(ValidationError):
+        VideoCreate(job_id=1, name="Build", encoder="bogus")

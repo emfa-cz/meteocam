@@ -46,7 +46,7 @@ Typical uses:
 - [Text Overlay and Template Variables](#text-overlay-and-template-variables)
 - [Live Cameras and Snapshot URLs](#live-cameras-and-snapshot-urls)
 - [Importing and Exporting](#importing-and-exporting)
-- [Webhooks](#webhooks)
+- [Webhooks and ntfy](#webhooks-and-ntfy)
 - [Security and Privacy](#security-and-privacy)
 - [Data, Storage and Backup](#data-storage-and-backup)
 - [API](#api)
@@ -66,6 +66,12 @@ Typical uses:
 - Schedule captures from **0.1 seconds** up to hours, with optional daily time
   windows and start/end dates (intervals shorter than a capture actually takes
   simply run captures back-to-back)
+- **Daylight-only capture**: give the job a location and let the schedule
+  follow sunrise/sunset instead of fixed hours — no black night frames, and the
+  window shifts with the seasons automatically
+- **Weather data in overlays**: current conditions from Open-Meteo (free, no
+  API key) — temperature, humidity, wind, pressure and conditions text, stored
+  with every snapshot so videos show the weather *at capture time*
 - Supports **RTSP/RTSPS** streams, **HTTP/HTTPS** image endpoints, and local
   **USB / Raspberry Pi cameras**
 - Per-job capture quality, resolution (native or preset sizes) and file naming
@@ -79,9 +85,16 @@ Typical uses:
   video keeps the camera's aspect ratio and is never stretched
 - Text overlay with dynamic per-frame variables (job name, timestamp, frame
   counter, …), 9-position placement and a live preview
+- Optional **logo watermark** (the bundled Meteocam logo) with position, size
+  and opacity — rendered wherever the overlay is
 - Per-job overlay **render target**: burn the overlay during the video build
   (default), burn it directly into the snapshots, or keep both variants of
   every capture and every video
+- **Target video length**: ask for "a 60-second video" and the framerate is
+  computed per build instead of set by hand
+- **Hardware-accelerated encoding** — NVENC, Intel Quick Sync, VAAPI or V4L2,
+  each probed with a real test encode at runtime, with automatic fallback to
+  software x264
 - Automated builds on an interval or pinned to a specific time of day
   (e.g. every night at 23:15)
 - Automatic snapshot retention — delete captures older than a set number of
@@ -98,7 +111,9 @@ Typical uses:
 - Import/export jobs as archives (ZIP, TAR, GZ, RAR, 7Z) with full metadata
   preservation
 - Storage dashboard with per-job usage breakdowns and an event log
-- Webhook notifications (Home Assistant-compatible payloads out of the box)
+- Notifications via **webhook** (Home Assistant-compatible payloads) and
+  **ntfy** (ntfy.sh or self-hosted), including a **stale-camera alert** when an
+  active job stops producing snapshots
 
 ### Interface
 
@@ -414,8 +429,9 @@ Ideal for yearly comparisons and long-duration monitoring.
 
 ### Tips
 
-- For outdoor captures, a time window avoids dark night frames that add noise
-  to the video.
+- For outdoor captures, prefer **Daylight Only** on the job (needs a
+  location): the capture window follows sunrise/sunset through the year
+  automatically, so no dark night frames get recorded.
 - Lower intervals generate much more data — a 5-second interval at 1080p can
   produce several GB per day. See
   [snapshot retention](#automated-builds-and-snapshot-retention).
@@ -487,6 +503,13 @@ resolved at capture/build time.
 | `{second}` | Second (00-59) | `00` | Both |
 | `{frame}` | Current frame number | `1` | Overlay |
 | `{total_frames}` | Total number of frames | `500` | Overlay |
+| `{sunrise}` | Sunrise time (HH:MM) — needs a job location | `04:52` | Overlay |
+| `{sunset}` | Sunset time (HH:MM) — needs a job location | `21:15` | Overlay |
+| `{temp}` | Temperature — needs a job location | `12.3°C` | Overlay |
+| `{humidity}` | Relative humidity | `78%` | Overlay |
+| `{wind}` | Wind speed | `15 km/h` | Overlay |
+| `{pressure}` | Surface pressure | `1013 hPa` | Overlay |
+| `{conditions}` | Weather conditions text | `Partly cloudy` | Overlay |
 
 Naming patterns are validated against filesystem-unsafe characters
 (`< > : " / \ | ? *`). Use `{hour}{minute}{second}` for a filesystem-safe time
@@ -515,9 +538,16 @@ A job's overlay has a **render target**:
   `..._overlay.jpg` twin) and every build produces two videos, with and
   without the overlay.
 
-Overlay options include font, size, bold, color and background opacity, and a
-9-position placement grid. The job editor shows a live preview rendered from
-the latest capture.
+Overlay options include font, size, bold, color and background opacity, a
+9-position placement grid, and an optional **logo watermark** (position, size
+and opacity). The job editor shows a live preview rendered from the latest
+capture.
+
+The weather and sunrise/sunset variables need a **job location** (latitude and
+longitude — the job editor can search for a city by name). Conditions come
+from Open-Meteo and are stored with each snapshot, so overlays show the
+weather at that moment. Enable **Daylight Only** on the job to replace a fixed
+time window with the actual sunrise/sunset for that location.
 
 Examples:
 
@@ -628,20 +658,26 @@ backups, moving hosts, or sharing a dataset.
 
 ---
 
-## Webhooks
+## Webhooks and ntfy
 
-Notifications can be pushed to any webhook endpoint (the default payload is
-Home Assistant-friendly) — configure URL, payload template and events under
-**Settings → Webhooks**, and use the built-in test button to verify.
+Notifications can be pushed to the phone or any endpoint — configure both
+channels under **Settings**, and use their test buttons to verify:
 
-Events:
+- **Webhook** — a JSON POST to a URL of your choice (Home Assistant-friendly
+  payload template by default).
+- **ntfy** — plain push notifications via [ntfy.sh](https://ntfy.sh) or any
+  self-hosted ntfy server (topic, plus an optional access token).
+
+Both channels share one event selection:
 
 | Event | Fires when |
 |---|---|
 | `warning` | A job reaches its consecutive-failure threshold — payload includes the failure count and last error |
 | `recovered` | A previously failing job captures successfully again |
+| `stale_capture` | An active job produced no snapshot for its configured **Stale Capture Alert** window (camera offline, stream hung, …) |
 | `completed` | A job reaches its scheduled end date |
-| `auto_build_complete` | An automatic timelapse build finishes |
+| `auto_build_complete` / `auto_build_failed` | Automatic timelapse builds finish or fail |
+| `video_build_completed` / `video_build_failed` | Manual builds finish or fail |
 | `retention_cleanup` | Expired snapshots were deleted by the retention sweep |
 
 ---
@@ -776,9 +812,17 @@ curl -X PATCH http://localhost:8080/api/jobs/1 \
   -d '{
     "auto_build_enabled": true,
     "auto_build_time": "23:15",
+    "auto_build_encoder": "auto",
+    "auto_build_target_seconds": 60,
     "retention_days": 3
   }'
 ```
+
+`auto_build_target_seconds` aims each video at a length instead of a fixed
+FPS, and `auto_build_encoder` accepts `auto`, `libx264`, `h264_nvenc`,
+`h264_qsv`, `h264_vaapi` or `h264_v4l2m2m`. Setting `latitude`/`longitude` on
+a job (PATCH or the job editor) enables the weather overlay variables;
+`"daylight_only": true` switches its capture window to sunrise/sunset.
 
 **Pin a job to the dashboard (max 3) and read the pinned cameras**
 

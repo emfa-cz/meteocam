@@ -154,6 +154,13 @@ def init_db():
         ensure_column(conn, "jobs", "dashboard_order", "INTEGER DEFAULT 0")
         ensure_column(conn, "jobs", "snapshot_public", "INTEGER DEFAULT 0")
         ensure_column(conn, "jobs", "slug", "TEXT")
+        # Weather / daylight capture + alerting / build extras
+        ensure_column(conn, "jobs", "latitude", "REAL")
+        ensure_column(conn, "jobs", "longitude", "REAL")
+        ensure_column(conn, "jobs", "daylight_only", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "stale_alert_minutes", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "auto_build_encoder", "TEXT DEFAULT 'auto'")
+        ensure_column(conn, "jobs", "auto_build_target_seconds", "INTEGER DEFAULT 0")
         
         # Every job needs a slug to publish its latest snapshot at /<slug>.
         # Backfill lazily instead of maintaining a NOT NULL constraint, so
@@ -204,6 +211,13 @@ def init_db():
                 FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE SET NULL
             )
         """)
+
+        # Columns added after these tables shipped; ensure_column upgrades an
+        # existing database and is a cheap no-op where the column is present.
+        # Capture-time weather snapshot (JSON of the overlay variables)
+        ensure_column(conn, "captures", "weather", "TEXT")
+        # Encoder actually used for a build (display/debugging)
+        ensure_column(conn, "processed_videos", "encoder", "TEXT")
         
         # Create indexes
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_captures_job_id ON captures(job_id)")

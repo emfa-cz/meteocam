@@ -12,6 +12,7 @@ from .. import config
 from ..database import get_db, generate_api_key
 from ..utils import get_now, to_iso
 from ..services.webhook import send_test_webhook, DEFAULT_PAYLOAD_TEMPLATE
+from ..services.notifications import send_test_ntfy, NTFY_DEFAULTS
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -253,5 +254,89 @@ async def test_webhook(request: WebhookTestRequest):
     # Offload to a worker thread so it can't stall the asyncio event loop
     # for every other request while a webhook test is in flight.
     success, message = await asyncio.to_thread(send_test_webhook, request.url, request.payload_template)
+    return WebhookTestResponse(success=success, message=message)
+
+
+# ---------------------------------------------------------------------------
+# ntfy notifications
+# ---------------------------------------------------------------------------
+
+class NtfySettings(BaseModel):
+    ntfy_enabled: bool = False
+    ntfy_server: str = NTFY_DEFAULTS['ntfy_server']
+    ntfy_topic: str = ''
+    ntfy_token: str = ''
+
+
+@router.get("/ntfy", response_model=NtfySettings)
+async def get_ntfy_settings():
+    """Get ntfy notification settings"""
+    values = dict(NTFY_DEFAULTS)
+    try:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)",
+                tuple(NTFY_DEFAULTS.keys())
+            )
+            for row in cursor.fetchall():
+                values[row[0]] = row[1]
+        return NtfySettings(
+            ntfy_enabled=values['ntfy_enabled'] == 'true',
+            ntfy_server=values['ntfy_server'] or NTFY_DEFAULTS['ntfy_server'],
+            ntfy_topic=values['ntfy_topic'],
+            ntfy_token=values['ntfy_token'],
+        )
+    except Exception as e:
+        logger.error(f"Error retrieving ntfy settings: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve ntfy settings")
+
+
+@router.put("/ntfy", response_model=NtfySettings)
+async def update_ntfy_settings(settings: NtfySettings):
+    """Update ntfy notification settings"""
+    if settings.ntfy_server and not _validate_webhook_url(settings.ntfy_server):
+        raise HTTPException(status_code=400, detail="ntfy server must be a valid http:// or https:// URL")
+
+    try:
+        now = to_iso(get_now())
+        pairs = {
+            'ntfy_enabled': 'true' if settings.ntfy_enabled else 'false',
+            'ntfy_server': settings.ntfy_server or NTFY_DEFAULTS['ntfy_server'],
+            'ntfy_topic': settings.ntfy_topic,
+            'ntfy_token': settings.ntfy_token,
+        }
+        with get_db() as conn:
+            cursor = conn.cursor()
+            for key, value in pairs.items():
+                cursor.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = ?",
+                    (key, value, now, value, now)
+                )
+        logger.info("ntfy settings updated")
+        return settings
+    except Exception as e:
+        logger.error(f"Error updating ntfy settings: {e}")
+        raise HTTPException(status_code=500, detail="Failed to update ntfy settings")
+
+
+class NtfyTestRequest(BaseModel):
+    server: str = NTFY_DEFAULTS['ntfy_server']
+    topic: str = ''
+    token: str = ''
+
+
+@router.post("/ntfy/test", response_model=WebhookTestResponse)
+async def test_ntfy(request: NtfyTestRequest):
+    """Send a test notification through ntfy"""
+    if request.server and not _validate_webhook_url(request.server):
+        return WebhookTestResponse(success=False, message="Server must be a valid http:// or https:// URL")
+    if not request.topic.strip():
+        return WebhookTestResponse(success=False, message="Topic is required")
+
+    success, message = await asyncio.to_thread(
+        send_test_ntfy, request.server, request.topic, request.token
+    )
     return WebhookTestResponse(success=success, message=message)
 
