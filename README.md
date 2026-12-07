@@ -26,7 +26,7 @@ Typical uses:
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
-  - [Quick Start (build from source)](#quick-start-build-from-source)
+  - [Quick Start](#quick-start)
   - [Docker Compose Configuration](#docker-compose-configuration)
   - [Volumes](#volumes)
   - [Environment Variables](#environment-variables)
@@ -39,13 +39,14 @@ Typical uses:
 - [Text Overlay and Template Variables](#text-overlay-and-template-variables)
 - [Live Cameras and Snapshot URLs](#live-cameras-and-snapshot-urls)
 - [Importing and Exporting](#importing-and-exporting)
-- [Webhooks and Integrations](#webhooks-and-integrations)
+- [Webhooks](#webhooks)
 - [Security and Privacy](#security-and-privacy)
 - [Data, Storage and Backup](#data-storage-and-backup)
 - [API](#api)
 - [Development](#development)
 - [Troubleshooting](#troubleshooting)
 - [Technology Stack](#technology-stack)
+- [AI-Assisted Development](#ai-assisted-development)
 - [Credits](#credits)
 - [License](#license)
 
@@ -123,7 +124,7 @@ image contains everything at runtime.
 
 ## Installation
 
-### Quick Start (build from source)
+### Quick Start
 
 ```bash
 # 1. Get the code
@@ -145,25 +146,6 @@ To watch the startup output — including the generated initial password — use
 ```bash
 docker compose logs -f meteocam
 ```
-
-**Alternative: prebuilt images**
-
-Release tags and the `dev` branch are published to the GitHub Container
-Registry. To use a prebuilt image instead of building locally, either pull it
-directly:
-
-```bash
-docker pull ghcr.io/emfa-cz/meteocam:latest   # or :dev for the latest development build
-```
-
-or replace the `build: .` line in `docker-compose.yml` with:
-
-```yaml
-    image: ghcr.io/emfa-cz/meteocam:latest
-```
-
-Building from source is the simplest path when in doubt: it always matches
-the checked-out code, which is what this repository documents.
 
 **Alternative: plain docker run** (without Compose)
 
@@ -306,7 +288,6 @@ git pull
 docker compose up -d --build
 ```
 
-With a prebuilt image, `docker compose pull && docker compose up -d` is enough.
 Static assets are served with revalidation, so a normal page reload picks up
 the new frontend; if the UI ever looks stale after an update, do a hard
 refresh (**Ctrl/Cmd + Shift + R**).
@@ -640,7 +621,7 @@ backups, moving hosts, or sharing a dataset.
 
 ---
 
-## Webhooks and Integrations
+## Webhooks
 
 Notifications can be pushed to any webhook endpoint (the default payload is
 Home Assistant-friendly) — configure URL, payload template and events under
@@ -655,11 +636,6 @@ Events:
 | `completed` | A job reaches its scheduled end date |
 | `auto_build_complete` | An automatic timelapse build finishes |
 | `retention_cleanup` | Expired snapshots were deleted by the retention sweep |
-
-**Home Assistant:** [ha-chronosnap](https://github.com/kernelkaribou/ha-chronosnap)
-is a custom integration (by the original ChronoSnap author) that turns entity
-state changes into automated timelapses and exposes server sensors. It talks
-to a Meteocam-compatible API; see its README for setup.
 
 ---
 
@@ -887,10 +863,8 @@ Both only require `docker` with the Compose v2 plugin on the host.
 ### Versioning
 
 The version in `VERSION` is embedded in API responses and used as the static
-asset cache-buster (`?v=`). Release workflow: bump `VERSION`, commit, tag
-`v*.*.*` and push the tag — CI builds and publishes
-`ghcr.io/emfa-cz/meteocam` images (multi-arch, `latest` + semver tags). Pushes
-to `dev` publish a `:dev` image.
+asset cache-buster (`?v=`). Release workflow: bump `VERSION`, commit it, and
+push a `v*.*.*` tag; a push to `dev` triggers the development build.
 
 ---
 
@@ -960,6 +934,15 @@ for that long.
 
 ---
 
+## AI-Assisted Development
+
+Meteocam is developed with large language models used as a coding assistant.
+Drafts of code, tests and documentation are produced and iterated on with LLM
+support, then reviewed, tested and adjusted by the maintainer — the automated
+test suites exist partly to make that review practical. As with any software,
+evaluate it yourself before relying on it: read the code, run the tests, and
+report anything that looks off.
+
 ## Credits
 
 Meteocam started as a fork of
@@ -969,9 +952,9 @@ overall architecture and the Home Assistant integration
 ([ha-chronosnap](https://github.com/kernelkaribou/ha-chronosnap)) come from
 that project. This fork focuses on a refreshed interface, hardened
 authentication, snapshot-overlay rendering options and native-resolution
-video builds.
+video builds. The original copyright notice is preserved in the `LICENSE`
+file as required.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details. The original copyright
-notice (© kernelkaribou) is preserved as required by the license.
+MIT License — see [LICENSE](LICENSE) for details.
