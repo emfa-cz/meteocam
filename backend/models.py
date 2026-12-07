@@ -318,6 +318,10 @@ class TextOverlayConfig(BaseModel):
     background: bool = True
     background_color: str = Field(default="#000000", pattern=r"^#[0-9a-fA-F]{6}$")
     background_opacity: float = Field(default=0.5, ge=0.0, le=1.0)
+    # v2 overlay shape: free-positioned text elements and a watermark block.
+    # Kept as loose dicts so the editor can evolve without breaking old builds.
+    texts: Optional[List[Dict[str, Any]]] = None
+    watermark: Optional[Dict[str, Any]] = None
 
 
 class VideoCreate(BaseModel):

@@ -2,7 +2,8 @@
 Settings API endpoints
 """
 import asyncio
-from fastapi import APIRouter, HTTPException, Request
+import re
+from fastapi import APIRouter, HTTPException, Request, UploadFile, File
 from pydantic import BaseModel
 from typing import List
 from urllib.parse import urlparse
@@ -339,4 +340,53 @@ async def test_ntfy(request: NtfyTestRequest):
         send_test_ntfy, request.server, request.topic, request.token
     )
     return WebhookTestResponse(success=success, message=message)
+
+
+# ---------------------------------------------------------------------------
+# Custom watermark images (used by the overlay watermark editor)
+# ---------------------------------------------------------------------------
+
+WATERMARK_DIR = config.DATA_DIR / "watermarks"
+_WATERMARK_NAME_RE = re.compile(r"^[a-f0-9]{16}\.png$")
+
+
+@router.post("/watermark")
+async def upload_watermark(file: UploadFile = File(...)):
+    """Upload a custom watermark image; stored as PNG under data/watermarks/."""
+    from io import BytesIO
+    from PIL import Image as PILImage
+    import secrets as _secrets
+
+    if (file.content_type or "") not in ("image/png", "image/jpeg", "image/webp"):
+        raise HTTPException(status_code=400, detail="Image must be PNG, JPEG or WebP")
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image must be 5 MB or smaller")
+    try:
+        PILImage.open(BytesIO(data)).verify()
+        img = PILImage.open(BytesIO(data)).convert("RGBA")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Not a valid image file")
+
+    if img.width > 2000:
+        ratio = 2000 / img.width
+        img = img.resize((2000, max(1, round(img.height * ratio))), PILImage.LANCZOS)
+
+    WATERMARK_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{_secrets.token_hex(8)}.png"
+    img.save(WATERMARK_DIR / filename, "PNG", optimize=True)
+    logger.info(f"Watermark image uploaded: {filename} ({img.width}x{img.height})")
+    return {"filename": filename}
+
+
+@router.get("/watermark/{filename}")
+async def get_watermark(filename: str):
+    """Serve an uploaded watermark image (overlay editor preview)."""
+    from fastapi.responses import FileResponse
+    if not _WATERMARK_NAME_RE.match(filename):
+        raise HTTPException(status_code=404, detail="Not found")
+    path = WATERMARK_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(path, media_type="image/png")
 

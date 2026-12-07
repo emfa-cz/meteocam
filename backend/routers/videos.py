@@ -147,6 +147,7 @@ class TextOverlayPreviewRequest(BaseModel):
     image_data: Optional[str] = None  # Base64-encoded image (from test-url/preview)
     config: dict
     job_name: str = "Sample Job"
+    base_only: bool = False  # return the plain image (overlay editor's stage)
 
 
 @router.post("/text-overlay-preview")
@@ -176,6 +177,20 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
         latitude, longitude = row[3], row[4]
         if not os.path.isfile(resolved_path):
             raise HTTPException(status_code=404, detail="Capture image file not found on disk")
+
+    if request.base_only:
+        # The overlay editor uses this as its WYSIWYG stage background.
+        try:
+            preview_bytes = render_preview_bytes(
+                image_path=resolved_path,
+                image_data=request.image_data,
+                config={'enabled': False},
+                variables={},
+            )
+            return Response(content=preview_bytes, media_type="image/jpeg")
+        except Exception as e:
+            logger.error(f"Base preview error: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="Preview generation failed")
 
     # Build sample variables for preview — including the weather/sunrise values
     # the real render would use, so the preview matches the output.

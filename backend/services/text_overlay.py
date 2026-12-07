@@ -3,6 +3,7 @@ Text overlay service — renders text overlays on timelapse frames using PIL.
 Supports per-frame dynamic variables and 9-position grid placement.
 """
 import os
+import re
 import json
 import logging
 from typing import Dict, Any, Optional, Tuple
@@ -10,6 +11,7 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .. import config
 from ..helpers.template_vars import (
     TEXT_OVERLAY_VARS, DYNAMIC_OVERLAY_VARS,
     WEATHER_OVERLAY_VARS, SUN_OVERLAY_VARS,
@@ -45,9 +47,11 @@ PADDING_PERCENT = 0.02
 # "timelapse", the historical behavior (burn during the video build only).
 OVERLAY_TARGETS = ('timelapse', 'snapshots', 'both')
 
-# Watermark defaults (part of the overlay config JSON, key "watermark")
+# Watermark defaults (part of the overlay config JSON, key "watermark").
+# "image" is a filename under data/watermarks/ (user upload); None = bundled logo.
 WATERMARK_DEFAULTS = {
     'enabled': False,
+    'image': None,
     'position': 'bottom-right',
     'size': 8,          # logo width as % of image width
     'opacity': 0.7,     # 0..1
@@ -55,11 +59,11 @@ WATERMARK_DEFAULTS = {
 
 
 def config_is_active(config) -> bool:
-    """True when the config would actually draw something — enabled text or an
-    enabled logo watermark."""
+    """True when the config would actually draw something — at least one text
+    element with content, or an enabled logo watermark."""
     if not isinstance(config, dict) or not config.get('enabled'):
         return False
-    if str(config.get('text') or '').strip():
+    if any(str(el.get('text') or '').strip() for el in _text_elements(config)):
         return True
     return bool((config.get('watermark') or {}).get('enabled'))
 
@@ -113,17 +117,47 @@ def _load_logo() -> Optional[Image.Image]:
     return _watermark_logo
 
 
+_custom_watermark_cache: Dict[str, Optional[Image.Image]] = {}
+
+
+def _load_custom_watermark(filename: str) -> Optional[Image.Image]:
+    """Load a watermark image uploaded by the user (data/watermarks/<name>).
+
+    Filenames are validated to plain, traversal-safe names; anything odd is
+    rejected and the bundled logo is used instead."""
+    if not filename or not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$', filename):
+        return None
+    if filename in _custom_watermark_cache:
+        return _custom_watermark_cache[filename]
+    image = None
+    try:
+        path = os.path.join(str(config.DATA_DIR), 'watermarks', filename)
+        image = Image.open(path).convert('RGBA')
+    except Exception as e:
+        logger.warning(f"Custom watermark '{filename}' not usable: {e}")
+    _custom_watermark_cache[filename] = image
+    return image
+
+
 def render_watermark(image: Image.Image, watermark: Optional[Dict[str, Any]]) -> Image.Image:
-    """Paste the Meteocam logo onto an image per the watermark settings."""
+    """Paste the watermark image onto an image per the watermark settings.
+
+    Uses the user's uploaded image when one is configured, else the bundled
+    Meteocam logo."""
     wm = {**WATERMARK_DEFAULTS, **(watermark or {})}
     if not wm.get('enabled'):
         return image
-    logo = _load_logo()
+
+    logo = None
+    if wm.get('image'):
+        logo = _load_custom_watermark(str(wm['image']))
+    if logo is None:
+        logo = _load_logo()
     if logo is None:
         return image
 
     try:
-        size_pct = max(2.0, min(25.0, float(wm.get('size') or 8)))
+        size_pct = max(2.0, min(60.0, float(wm.get('size') or 8)))
         opacity = max(0.0, min(1.0, float(wm.get('opacity', 0.7))))
     except (TypeError, ValueError):
         size_pct, opacity = WATERMARK_DEFAULTS['size'], WATERMARK_DEFAULTS['opacity']
@@ -137,7 +171,9 @@ def render_watermark(image: Image.Image, watermark: Optional[Dict[str, Any]]) ->
 
     if image.mode != 'RGBA':
         image = image.convert('RGBA')
-    x, y = _calculate_position(wm.get('position') or 'bottom-right', image.size, scaled.size)
+
+    x_pct, y_pct, h_align, v_align = _element_geometry(wm)
+    x, y = _box_position(x_pct, y_pct, h_align, v_align, image.size, scaled.size)
 
     layer = Image.new('RGBA', image.size, (0, 0, 0, 0))
     layer.paste(scaled, (x, y), scaled)
@@ -253,29 +289,83 @@ def resolve_template(text: str, variables: Dict[str, str]) -> str:
         return result
 
 
-def _calculate_position(
-    position: str,
-    image_size: Tuple[int, int],
-    text_size: Tuple[int, int],
-) -> Tuple[int, int]:
-    """Calculate x, y coordinates for the 9-position grid."""
-    img_w, img_h = image_size
-    txt_w, txt_h = text_size
-    pad_x = int(img_w * PADDING_PERCENT)
-    pad_y = int(img_h * PADDING_PERCENT)
+# Legacy 9-position grid → free-position defaults (percent + alignment). The
+# percentages are chosen so grid names render exactly as they always did.
+_PAD_PCT = PADDING_PERCENT * 100.0
 
-    positions = {
-        'top-left':      (pad_x, pad_y),
-        'top-center':    ((img_w - txt_w) // 2, pad_y),
-        'top-right':     (img_w - txt_w - pad_x, pad_y),
-        'middle-left':   (pad_x, (img_h - txt_h) // 2),
-        'middle-center': ((img_w - txt_w) // 2, (img_h - txt_h) // 2),
-        'middle-right':  (img_w - txt_w - pad_x, (img_h - txt_h) // 2),
-        'bottom-left':   (pad_x, img_h - txt_h - pad_y),
-        'bottom-center': ((img_w - txt_w) // 2, img_h - txt_h - pad_y),
-        'bottom-right':  (img_w - txt_w - pad_x, img_h - txt_h - pad_y),
-    }
-    return positions.get(position, positions['bottom-left'])
+
+def _grid_position(position: str) -> Tuple[float, float, str, str]:
+    """(x%, y%, h_align, v_align) for a legacy 9-position name."""
+    vertical, _, horizontal = (position or 'bottom-left').partition('-')
+    horizontal = horizontal or 'left'
+    x = {'left': _PAD_PCT, 'center': 50.0, 'right': 100.0 - _PAD_PCT}.get(horizontal, _PAD_PCT)
+    y = {'top': _PAD_PCT, 'middle': 50.0, 'bottom': 100.0 - _PAD_PCT}.get(vertical, 100.0 - _PAD_PCT)
+    return (
+        x, y,
+        horizontal if horizontal in ('left', 'center', 'right') else 'left',
+        vertical if vertical in ('top', 'middle', 'bottom') else 'bottom',
+    )
+
+
+def _element_geometry(element: Dict[str, Any]) -> Tuple[float, float, str, str]:
+    """Free-position of an element (x%, y% + alignments); any missing piece
+    falls back to the element's legacy grid name."""
+    x, y = element.get('x'), element.get('y')
+    h, v = element.get('h_align'), element.get('v_align')
+    if x is None or y is None or h not in ('left', 'center', 'right') or v not in ('top', 'middle', 'bottom'):
+        gx, gy, gh, gv = _grid_position(str(element.get('position') or 'bottom-left'))
+        x = gx if x is None else x
+        y = gy if y is None else y
+        h = gh if h not in ('left', 'center', 'right') else h
+        v = gv if v not in ('top', 'middle', 'bottom') else v
+    try:
+        return float(x), float(y), h, v
+    except (TypeError, ValueError):
+        gx, gy, gh, gv = _grid_position('bottom-left')
+        return gx, gy, gh, gv
+
+
+def _box_position(x: float, y: float, h_align: str, v_align: str,
+                  image_size: Tuple[int, int], box_size: Tuple[int, int]) -> Tuple[int, int]:
+    """Pixel top-left for a box placed at (x%, y%) with an alignment anchor,
+    clamped so the box always stays inside the image."""
+    img_w, img_h = image_size
+    box_w, box_h = box_size
+    px = img_w * x / 100.0
+    if h_align == 'center':
+        px -= box_w / 2.0
+    elif h_align == 'right':
+        px -= box_w
+    py = img_h * y / 100.0
+    if v_align == 'middle':
+        py -= box_h / 2.0
+    elif v_align == 'bottom':
+        py -= box_h
+    px = max(0, min(px, img_w - box_w)) if img_w > box_w else 0
+    py = max(0, min(py, img_h - box_h)) if img_h > box_h else 0
+    return int(round(px)), int(round(py))
+
+
+def _text_elements(config: Dict[str, Any]) -> list:
+    """The text element list for a config — the current `texts` array, or the
+    legacy single `text` + `position` pair converted to one element."""
+    texts = config.get('texts')
+    if isinstance(texts, list) and texts:
+        return [el for el in texts if isinstance(el, dict)]
+    if str(config.get('text') or '').strip():
+        return [{
+            'text': config['text'],
+            'font': config.get('font', 'DejaVu Sans'),
+            'font_size': config.get('font_size', 5),
+            'bold': config.get('bold', False),
+            'color': config.get('color', '#FFFFFF'),
+            'color_opacity': config.get('color_opacity', 1.0),
+            'background': config.get('background', True),
+            'background_color': config.get('background_color', '#000000'),
+            'background_opacity': config.get('background_opacity', 0.5),
+            'position': config.get('position', 'bottom-left'),
+        }]
+    return []
 
 
 def _get_text_bbox(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> Tuple[int, int, int, int]:
@@ -284,42 +374,26 @@ def _get_text_bbox(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTyp
     return (bbox[2] - bbox[0], bbox[3] - bbox[1], bbox[0], bbox[1])
 
 
-def render_overlay(
-    image: Image.Image,
-    config: Dict[str, Any],
-    variables: Optional[Dict[str, str]] = None,
-) -> Image.Image:
-    """Render text overlay on an image.
-
-    Args:
-        image: PIL Image to draw on (will be modified in-place if RGBA, otherwise copied)
-        config: Overlay configuration dict with keys:
-            text, font, font_size, color, position, bold,
-            background, background_color, background_opacity
-        variables: Template variables for text resolution
-
-    Returns:
-        Image with overlay rendered
-    """
-    if not config.get('enabled') or not config.get('text'):
-        return image
-
-    text = config['text']
+def _draw_text_element(image: Image.Image, element: Dict[str, Any],
+                       variables: Optional[Dict[str, str]]) -> Image.Image:
+    """Draw one text element (single line box, free position) onto an image."""
+    text = str(element.get('text') or '')
     if variables:
         text = resolve_template(text, variables)
-
     if not text.strip():
         return image
 
-    font_name = config.get('font', 'DejaVu Sans')
-    font_size_pct = config.get('font_size', 5.0)
-    bold = config.get('bold', False)
-    color = config.get('color', '#FFFFFF')
-    color_opacity = config.get('color_opacity', 1.0)
-    position = config.get('position', 'bottom-left')
-    bg_enabled = config.get('background', True)
-    bg_color = config.get('background_color', '#000000')
-    bg_opacity = config.get('background_opacity', 0.5)
+    font_name = element.get('font', 'DejaVu Sans')
+    try:
+        font_size_pct = float(element.get('font_size', 5) or 5)
+    except (TypeError, ValueError):
+        font_size_pct = 5.0
+    bold = bool(element.get('bold', False))
+    color = element.get('color', '#FFFFFF')
+    color_opacity = element.get('color_opacity', 1.0)
+    bg_enabled = element.get('background', True)
+    bg_color = element.get('background_color', '#000000')
+    bg_opacity = element.get('background_opacity', 0.5)
 
     # Convert percentage to pixels based on image height
     font_size_px = max(8, int(image.height * font_size_pct / 100))
@@ -340,7 +414,8 @@ def render_overlay(
     box_w = text_w + bg_pad * 2
     box_h = text_h + bg_pad * 2
 
-    x, y = _calculate_position(position, image.size, (box_w, box_h))
+    x_pct, y_pct, h_align, v_align = _element_geometry(element)
+    x, y = _box_position(x_pct, y_pct, h_align, v_align, image.size, (box_w, box_h))
 
     if bg_enabled:
         bg_rgba = _hex_to_rgba(bg_color, bg_opacity)
@@ -358,8 +433,25 @@ def render_overlay(
     )
 
     # Composite overlay onto image
-    result = Image.alpha_composite(image, overlay)
-    return result
+    return Image.alpha_composite(image, overlay)
+
+
+def render_overlay(
+    image: Image.Image,
+    config: Dict[str, Any],
+    variables: Optional[Dict[str, str]] = None,
+) -> Image.Image:
+    """Render every text element of an overlay config onto an image.
+
+    Accepts the current shape — a `texts` list where each element carries its
+    own font, colors, background and a free x/y position in percent — and the
+    legacy single `text` + `position` grid config, converted to one element.
+    """
+    if not isinstance(config, dict) or not config.get('enabled'):
+        return image
+    for element in _text_elements(config):
+        image = _draw_text_element(image, element, variables)
+    return image
 
 
 def render_preview_bytes(

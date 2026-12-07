@@ -2141,10 +2141,9 @@ function setupJobEditChangeTracking(originalJob) {
             if (!el) return;
             vals[id] = el.type === 'checkbox' ? el.checked : el.value;
         });
-        // Include overlay position
-        const grid = document.getElementById('edit-ab-overlay-grid');
-        const activeBtn = grid?.querySelector('.pos-btn.active');
-        vals['_overlay_pos'] = activeBtn?.dataset.pos || '';
+        // Include the full overlay config: any text/watermark/position edit
+        // counts as a change
+        vals['_overlay_config'] = JSON.stringify(readOverlayConfig('edit-ab') || null);
         return vals;
     };
 
@@ -2175,15 +2174,7 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_dashboard_enabled',
         'edit_snapshot_public',
         'edit-ab-overlay-enabled',
-        'edit-ab-overlay-target',
-        'edit-ab-overlay-text',
-        'edit-ab-overlay-font',
-        'edit-ab-overlay-size',
-        'edit-ab-overlay-bold',
-        'edit-ab-overlay-color',
-        'edit-ab-overlay-bg',
-        'edit-ab-overlay-bg-color',
-        'edit-ab-overlay-bg-opacity'
+        'edit-ab-overlay-target'
     ];
 
     // Take snapshot after a tick so DOM values are fully populated
@@ -2220,14 +2211,6 @@ function setupJobEditChangeTracking(originalJob) {
 
     // Trigger initial estimate
     setTimeout(updateEditDurationEstimate, 100);
-
-    // Track overlay position grid clicks
-    const overlayGrid = document.getElementById('edit-ab-overlay-grid');
-    if (overlayGrid) {
-        overlayGrid.querySelectorAll('.pos-btn').forEach(btn => {
-            btn.addEventListener('click', () => setTimeout(checkForChanges, 10));
-        });
-    }
 }
 
 function confirmDisableJob(jobId, jobName) {
@@ -2351,10 +2334,17 @@ function toggleEditTimeWindow() {
 
 function toggleAutoBuildFields() {
     toggleFieldGroup('auto_build_enabled', 'auto-build-fields');
+    _overlayReflowAll();
 }
 
 function toggleEditAutoBuildFields() {
     toggleFieldGroup('edit_auto_build_enabled', 'edit-auto-build-fields');
+    _overlayReflowAll();
+}
+
+/** Re-measure overlay WYSIWYG stages after their container becomes visible. */
+function _overlayReflowAll() {
+    setTimeout(() => Object.keys(_overlayStates).forEach(p => _overlayPositionStage(p)), 80);
 }
 
 function setAutoBuildInterval(inputId, hours) {
@@ -3858,141 +3848,316 @@ function debounce(func, wait) {
 }
 
 // ─── Text Overlay Component ───
-// Reusable overlay widget: generateOverlayHTML(prefix) → readOverlayConfig(prefix)
-// Three instances: "build" (manual build modal), "create-ab" (create-job auto-build),
-// "edit-ab" (edit-job auto-build). All share the same HTML generator and config reader.
+// Shared font cache for the overlay widgets; the v2 editor implementation
+// (WYSIWYG stage, draggable texts, watermark) follows below.
 
-let _overlayPreviewTimeout = null;
 let _overlayFontsLoaded = false;
 let _overlayFontsCache = [];
+// ─── Text Overlay Component (v2) ───
+// A WYSIWYG editor: any number of freely draggable text elements plus an
+// optional watermark (bundled logo or a user-uploaded image, also draggable).
+// Positions are stored as percentages (plus alignment anchors) so they scale
+// to any image size; the backend renders them with the identical maths.
+//
+// Three instances share the component: "build" (manual build dialog),
+// "create-ab" (create-job auto-build), "edit-ab" (edit-job auto-build).
+// (_overlayFontsLoaded / _overlayFontsCache are declared right above, shared
+// with the font loading helpers.)
 
-const OVERLAY_POSITIONS = [
-    { pos: 'top-left',      icon: '↖' },
-    { pos: 'top-center',    icon: '↑' },
-    { pos: 'top-right',     icon: '↗' },
-    { pos: 'middle-left',   icon: '←' },
-    { pos: 'middle-center', icon: '●' },
-    { pos: 'middle-right',  icon: '→' },
-    { pos: 'bottom-left',   icon: '↙' },
-    { pos: 'bottom-center', icon: '↓' },
-    { pos: 'bottom-right',  icon: '↘' },
-];
+const _overlayStates = {};   // prefix -> {texts, watermark, baseUrl, onChange}
+
+const _OVERLAY_GRID_MAP = {
+    'top-left':      [2, 2, 'left', 'top'],
+    'top-center':    [50, 2, 'center', 'top'],
+    'top-right':     [98, 2, 'right', 'top'],
+    'middle-left':   [2, 50, 'left', 'middle'],
+    'middle-center': [50, 50, 'center', 'middle'],
+    'middle-right':  [98, 50, 'right', 'middle'],
+    'bottom-left':   [2, 98, 'left', 'bottom'],
+    'bottom-center': [50, 98, 'center', 'bottom'],
+    'bottom-right':  [98, 98, 'right', 'bottom'],
+};
+
+function _overlayTextDefaults() {
+    return {
+        text: '', font: 'DejaVu Sans', font_size: 5, bold: false,
+        color: '#FFFFFF', color_opacity: 1.0,
+        background: true, background_color: '#000000', background_opacity: 0.5,
+        x: 4, y: 90, h_align: 'left', v_align: 'bottom',
+    };
+}
+
+function _overlayWmDefaults() {
+    return { enabled: false, image: null, size: 8, opacity: 0.7,
+             x: 94, y: 94, h_align: 'right', v_align: 'bottom' };
+}
+
+function _overlayState(prefix) {
+    if (!_overlayStates[prefix]) {
+        _overlayStates[prefix] = {
+            texts: [], watermark: _overlayWmDefaults(), baseUrl: null, onChange: null,
+        };
+    }
+    return _overlayStates[prefix];
+}
+
+/** Normalize one text element, converting a legacy grid position if needed. */
+function _normalizeTextEl(el) {
+    const needsGrid = el.x == null || el.y == null || !el.h_align || !el.v_align;
+    const out = { ..._overlayTextDefaults(), ...el };
+    if (needsGrid) {
+        const g = _OVERLAY_GRID_MAP[el.position] || _OVERLAY_GRID_MAP['bottom-left'];
+        if (el.x == null) out.x = g[0];
+        if (el.y == null) out.y = g[1];
+        if (!el.h_align) out.h_align = g[2];
+        if (!el.v_align) out.v_align = g[3];
+    }
+    delete out.position;
+    return out;
+}
+
+/** Normalize a stored overlay config (legacy single text or v2) for editing. */
+function _normalizeOverlayConfig(config) {
+    const texts = [];
+    if (Array.isArray(config.texts)) {
+        config.texts.forEach(el => {
+            if (el && typeof el === 'object') texts.push(_normalizeTextEl(el));
+        });
+    } else if (String(config.text || '').length) {
+        texts.push(_normalizeTextEl({
+            text: config.text,
+            font: config.font,
+            font_size: config.font_size,
+            bold: config.bold,
+            color: config.color,
+            color_opacity: config.color_opacity,
+            background: config.background,
+            background_color: config.background_color,
+            background_opacity: config.background_opacity,
+            position: config.position,
+        }));
+    }
+    return { texts, watermark: { ..._overlayWmDefaults(), ...(config.watermark || {}) } };
+}
+
+function _overlayFontFamily(fontName) {
+    const map = {
+        'DejaVu Sans': 'Verdana, sans-serif',
+        'DejaVu Sans Mono': 'Consolas, monospace',
+        'DejaVu Serif': 'Georgia, serif',
+        'Liberation Sans': 'Arial, sans-serif',
+        'Liberation Mono': 'Consolas, monospace',
+        'Liberation Serif': 'Times New Roman, serif',
+    };
+    return map[fontName] || 'sans-serif';
+}
+
+function _overlayRgba(hex, opacity) {
+    const value = String(hex || '#FFFFFF').replace('#', '');
+    if (value.length !== 6) return `rgba(255,255,255,${opacity})`;
+    const r = parseInt(value.slice(0, 2), 16);
+    const g = parseInt(value.slice(2, 4), 16);
+    const b = parseInt(value.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, opacity))})`;
+}
+
+/** Sample values so the WYSIWYG shows realistic proportions for {variables}. */
+function _overlaySampleVars() {
+    const now = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return {
+        job_name: 'Sample Job', frame: '1', total_frames: '100',
+        timestamp: `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`,
+        date: `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`,
+        time: `${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`,
+        datetime: `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`,
+        year: String(now.getFullYear()), month: p(now.getMonth() + 1), day: p(now.getDate()),
+        hour: p(now.getHours()), minute: p(now.getMinutes()), second: p(now.getSeconds()),
+        full_month: now.toLocaleString('en', { month: 'long' }),
+        sunrise: '06:20', sunset: '19:45',
+        temp: '12.3°C', humidity: '78%', wind: '15 km/h',
+        pressure: '1013 hPa', conditions: 'Partly cloudy',
+    };
+}
+
+function _overlayResolveSample(text) {
+    const vars = _overlaySampleVars();
+    return String(text || '').replace(/\{([a-z_]+)\}/gi,
+        (match, name) => (vars[name] !== undefined ? vars[name] : match));
+}
+
+function _overlayGeometry(el) {
+    if (el.x != null && el.y != null && el.h_align && el.v_align) {
+        return { x: el.x, y: el.y, h: el.h_align, v: el.v_align };
+    }
+    const g = _OVERLAY_GRID_MAP[el.position] || _OVERLAY_GRID_MAP['bottom-left'];
+    return {
+        x: el.x != null ? el.x : g[0],
+        y: el.y != null ? el.y : g[1],
+        h: el.h_align || g[2],
+        v: el.v_align || g[3],
+    };
+}
+
+function _overlayNotifyChange(prefix) {
+    const st = _overlayState(prefix);
+    if (st.onChange) st.onChange();
+}
+
+// ─── Public editor actions (called from inline handlers) ───
+
+function overlayAddText(prefix) {
+    const st = _overlayState(prefix);
+    st.texts.push({
+        ..._overlayTextDefaults(),
+        // Stack new elements below each other, top-anchored so they stay
+        // where they are placed
+        x: 4, y: Math.min(92, 6 + st.texts.length * 10), h_align: 'left', v_align: 'top',
+    });
+    _overlayRenderCards(prefix);
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+}
+
+function overlayRemoveText(prefix, index) {
+    const st = _overlayState(prefix);
+    st.texts.splice(index, 1);
+    _overlayRenderCards(prefix);
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+}
+
+function overlaySetText(prefix, index, value) {
+    const st = _overlayState(prefix);
+    if (!st.texts[index]) return;
+    st.texts[index].text = value;
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+}
+
+function overlaySetProp(prefix, index, key, value) {
+    const st = _overlayState(prefix);
+    if (!st.texts[index]) return;
+    st.texts[index][key] = value;
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+}
+
+function overlayClearWatermark(prefix) {
+    const st = _overlayState(prefix);
+    st.watermark.image = null;
+    _overlayUpdateWmPreview(prefix);
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+    showNotification('Using the built-in logo', 'success');
+}
+
+async function overlayUploadWatermark(prefix, input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+        const res = await fetch(`${API_BASE}/settings/watermark`, { method: 'POST', body: formData });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || 'Upload failed');
+        }
+        const data = await res.json();
+        const st = _overlayState(prefix);
+        st.watermark.image = data.filename;
+        const cb = document.getElementById(`${prefix}-overlay-wm-enabled`);
+        if (cb && !cb.checked) {
+            cb.checked = true;
+            cb.dispatchEvent(new Event('change'));
+        }
+        _overlayUpdateWmPreview(prefix);
+        _overlayRenderStage(prefix);
+        _overlayNotifyChange(prefix);
+        showNotification('Watermark image uploaded', 'success');
+    } catch (e) {
+        showNotification(e.message || 'Upload failed', 'error');
+    } finally {
+        input.value = '';
+    }
+}
+
+// ─── HTML generator ───
 
 /**
  * Generate overlay widget HTML for a container.
- * @param {string} prefix  - Unique prefix for element IDs (e.g., "build", "create-ab", "edit-ab")
- * @param {object} opts    - { label: string, showPreview: bool, onchange: string|null }
+ * @param {string} prefix - Unique prefix for element IDs ("build", "create-ab", "edit-ab")
+ * @param {object} opts   - { label, showTarget }
  */
 function generateOverlayHTML(prefix, opts = {}) {
     const label = opts.label || 'Add Text Overlay';
-    const showPreview = opts.showPreview || false;
     const showTarget = opts.showTarget || false;
-    const onchangeAttr = opts.onchange ? ` onchange="${opts.onchange}"` : '';
-    const inputEvent = opts.onchange ? ` oninput="${opts.onchange}" onchange="${opts.onchange}"` : '';
     const hintText = showTarget
         ? 'Choose where the overlay is rendered'
-        : 'Burn text into each frame during rendering';
+        : 'Burn the overlay into this build';
 
     const targetHtml = showTarget ? `
-                    <div style="display:flex; gap:0.5rem; align-items:center;">
-                        <label style="font-size:0.7rem; margin:0; white-space:nowrap;">Render into</label>
-                        <select id="${prefix}-overlay-target" class="form-control" style="flex:1;"${onchangeAttr}>
-                            <option value="timelapse">Timelapse build (burn during rendering)</option>
-                            <option value="snapshots">Snapshots (burn into the captures)</option>
-                            <option value="both">Both (keep clean + burned copies)</option>
-                        </select>
-                    </div>` : '';
-
-    const gridBtns = OVERLAY_POSITIONS.map(p =>
-        `<button type="button" class="pos-btn${p.pos === 'bottom-left' ? ' active' : ''}" data-pos="${p.pos}" title="${p.pos}">${p.icon}</button>`
-    ).join('');
-
-    const fontOpts = _overlayFontsCache.length
-        ? _overlayFontsCache.map(f => `<option value="${f.name}">${f.name}</option>`).join('')
-        : '<option value="DejaVu Sans">DejaVu Sans</option>';
-
-    const controlsHtml = `
-            <div style="display:flex; gap:0.75rem; align-items:center;">
-                <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:0.35rem;">
-                    ${targetHtml}
-                    <div style="display:flex; gap:0.5rem; align-items:flex-end;">
-                        <div style="flex: 1 1 0; min-width:0;">
-                            <label style="font-size:0.7rem; margin-bottom:2px; display:block;">Text</label>
-                            <input type="text" id="${prefix}-overlay-text" class="form-control" value="{job_name}" placeholder="{job_name}"${inputEvent}>
-                        </div>
-                        <div style="flex: 0 0 163px;">
-                            <label style="font-size:0.7rem; margin-bottom:2px; display:block;">Font</label>
-                            <select id="${prefix}-overlay-font" class="form-control"${inputEvent}>${fontOpts}</select>
-                        </div>
-                        <div style="flex:0 0 56px;">
-                            <label style="font-size:0.7rem; margin-bottom:2px; display:block;">Size</label>
-                            <input type="number" id="${prefix}-overlay-size" class="form-control" value="5" min="1" max="20" step="1"${inputEvent}>
-                        </div>
-                        <div style="flex:0 0 36px;">
-                            <label style="font-size:0.7rem; margin-bottom:2px; display:block;">Bold</label>
-                            <input type="checkbox" id="${prefix}-overlay-bold"${onchangeAttr} style="margin-top:10px; margin-left:6px;">
-                        </div>
-                    </div>
-                    <small style="color: var(--text-secondary); font-size:0.6rem;">${renderDocLink('Variable reference')}</small>
-                    <div style="display:flex; gap:0.3rem; align-items:center;">
-                        <span style="font-size:0.8rem; color:var(--text-secondary); white-space:nowrap;">Text:</span>
-                        <input type="color" id="${prefix}-overlay-color" value="#FFFFFF" style="border:none;padding:0;height:18px;width:18px;border-radius:50%;cursor:pointer;background:none;"${inputEvent}>
-                        <input type="range" id="${prefix}-overlay-color-opacity" min="0" max="100" value="100" style="flex:1; height:14px;"${inputEvent}>
-                        <span id="${prefix}-overlay-color-opacity-label" style="width:30px;text-align:right;font-size:0.75rem;color:var(--text-secondary);">100%</span>
-                        <input type="checkbox" id="${prefix}-overlay-bg" checked${onchangeAttr} style="margin:0 0 0 0.25rem;">
-                        <span style="font-size:0.8rem; color:var(--text-secondary); white-space:nowrap;">Background:</span>
-                        <input type="color" id="${prefix}-overlay-bg-color" value="#000000" style="border:none;padding:0;height:18px;width:18px;border-radius:50%;cursor:pointer;background:none;"${inputEvent}>
-                        <input type="range" id="${prefix}-overlay-bg-opacity" min="0" max="100" value="50" style="flex:1; height:14px;"${inputEvent}>
-                        <span id="${prefix}-overlay-opacity-label" style="width:30px;text-align:right;font-size:0.75rem;color:var(--text-secondary);">50%</span>
-                    </div>
-                    <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap; border-top:1px solid var(--border-color); padding-top:0.4rem;">
-                        <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.8rem; margin:0; cursor:pointer; white-space:nowrap;">
-                            <input type="checkbox" id="${prefix}-overlay-wm-enabled"${onchangeAttr}> Watermark
-                        </label>
-                        <select id="${prefix}-overlay-wm-position" class="form-control" style="flex:0 0 130px; font-size:0.8rem;"${inputEvent}>
-                            <option value="bottom-right" selected>Bottom right</option>
-                            <option value="bottom-left">Bottom left</option>
-                            <option value="bottom-center">Bottom center</option>
-                            <option value="top-right">Top right</option>
-                            <option value="top-left">Top left</option>
-                            <option value="top-center">Top center</option>
-                            <option value="middle-right">Middle right</option>
-                            <option value="middle-left">Middle left</option>
-                        </select>
-                        <span style="font-size:0.75rem; color:var(--text-secondary); white-space:nowrap;">Size</span>
-                        <input type="range" id="${prefix}-overlay-wm-size" min="2" max="25" value="8" style="flex:0 0 70px; height:14px;"${inputEvent}>
-                        <span style="font-size:0.75rem; color:var(--text-secondary); white-space:nowrap;">Opacity</span>
-                        <input type="range" id="${prefix}-overlay-wm-opacity" min="5" max="100" value="70" style="flex:0 0 70px; height:14px;"${inputEvent}>
-                    </div>
-                </div>
-                <div style="flex:0 0 auto;">
-                    <div class="overlay-position-grid" id="${prefix}-overlay-grid">${gridBtns}</div>
-                </div>
-            </div>`;
-
-    const previewHtml = showPreview ? `
-            <div class="overlay-preview-panel" id="${prefix}-overlay-preview-panel">
-                <img id="${prefix}-overlay-preview-img" alt="Overlay preview" style="border-radius: var(--radius-lg); border: 1px solid var(--border-color); display: none;">
-                <div id="${prefix}-overlay-preview-placeholder" style="width:100%; aspect-ratio:16/9; background:var(--surface-color); border:1px dashed var(--border-color); border-radius:var(--radius-lg); display:flex; align-items:center; justify-content:center; color:var(--text-secondary); font-size:0.8rem;">
-                    No preview
-                </div>
-            </div>` : '';
-
-    // Preview on top, controls below
-    const fieldsInner = showPreview
-        ? `<div class="overlay-layout">\n${previewHtml}\n<div class="overlay-controls">${controlsHtml}</div>\n</div>`
-        : controlsHtml;
+            <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.8rem; margin:0;">
+                <span style="color:var(--text-secondary); white-space:nowrap;">Render into</span>
+                <select id="${prefix}-overlay-target" class="form-control" style="flex:0 0 240px; font-size:0.8rem;">
+                    <option value="timelapse">Timelapse build (burn during rendering)</option>
+                    <option value="snapshots">Snapshots (burn into the captures)</option>
+                    <option value="both">Both (keep clean + burned copies)</option>
+                </select>
+            </label>` : '';
 
     return `
         <div class="form-group" style="margin-top: 0.5rem;">
-            <div style="display: flex; align-items: center; gap: 0.5rem;">
-                <input type="checkbox" id="${prefix}-overlay-enabled"${onchangeAttr}>
-                <span>${label}</span>
+            <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                <label style="display:flex; align-items:center; gap:0.5rem; margin:0; cursor:pointer;">
+                    <input type="checkbox" id="${prefix}-overlay-enabled">
+                    <span>${label}</span>
+                </label>
                 <small style="color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">${hintText}</small>
+                ${targetHtml}
             </div>
         </div>
         <div id="${prefix}-overlay-fields" class="toggle-fields disabled">
-            ${fieldsInner}
+            <div style="display:flex; gap:0.75rem; align-items:flex-start; flex-wrap:wrap;">
+                <div style="flex: 1 1 340px; min-width: 260px;">
+                    <div id="${prefix}-overlay-stage" style="position:relative; width:100%; border:1px solid var(--border-color); border-radius:var(--radius-lg); overflow:hidden; background:var(--surface-color);">
+                        <img id="${prefix}-overlay-base" alt="" draggable="false" style="display:none; width:100%; vertical-align:top;">
+                        <div id="${prefix}-overlay-placeholder" style="width:100%; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:var(--text-secondary); font-size:0.8rem;">No preview</div>
+                        <div id="${prefix}-overlay-layer" style="position:absolute; inset:0;"></div>
+                    </div>
+                    <small style="color:var(--text-secondary); font-size:0.7rem; display:block; margin-top:0.25rem;">
+                        Drag items on the image to move them — positions are stored as percentages and fit any image size.
+                    </small>
+                </div>
+                <div style="flex: 1 1 340px; min-width: 260px; display:flex; flex-direction:column; gap:0.4rem;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <strong style="font-size:0.8rem;">Text elements</strong>
+                        <button type="button" class="btn btn-sm btn-secondary" onclick="overlayAddText('${prefix}')">+ Add text</button>
+                    </div>
+                    <div id="${prefix}-overlay-cards"></div>
+                    <div style="border-top:1px solid var(--border-color); padding-top:0.5rem;">
+                        <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.85rem; cursor:pointer; margin:0;">
+                            <input type="checkbox" id="${prefix}-overlay-wm-enabled"> Watermark / logo
+                        </label>
+                        <div id="${prefix}-overlay-wm-fields" class="toggle-fields disabled" style="margin-top:0.4rem;">
+                            <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                                <img id="${prefix}-overlay-wm-preview" alt="" style="height:26px; max-width:60px; background:rgba(127,127,127,0.15); border-radius:4px; padding:2px;">
+                                <label class="btn btn-sm btn-secondary" style="margin:0; cursor:pointer; font-size:0.75rem;">Upload image
+                                    <input type="file" id="${prefix}-overlay-wm-file" accept="image/png,image/jpeg,image/webp" style="display:none;">
+                                </label>
+                                <button type="button" class="btn btn-sm btn-secondary" style="font-size:0.75rem;" onclick="overlayClearWatermark('${prefix}')">Use built-in logo</button>
+                            </div>
+                            <div style="display:flex; gap:0.5rem; align-items:center; margin-top:0.35rem; flex-wrap:wrap;">
+                                <span style="font-size:0.75rem; color:var(--text-secondary);">Size</span>
+                                <input type="range" id="${prefix}-overlay-wm-size" min="2" max="60" value="8" style="flex:0 0 90px; height:14px;">
+                                <span style="font-size:0.75rem; color:var(--text-secondary);">Opacity</span>
+                                <input type="range" id="${prefix}-overlay-wm-opacity" min="5" max="100" value="70" style="flex:0 0 90px; height:14px;">
+                            </div>
+                        </div>
+                    </div>
+                    <small style="color: var(--text-secondary); font-size:0.6rem;">${renderDocLink('Variable reference')}</small>
+                </div>
+            </div>
         </div>`;
 }
 
@@ -4005,125 +4170,281 @@ function openOverlayLightbox(imgEl) {
     document.body.appendChild(lb);
 }
 
-/**
- * Initialize an overlay widget after its HTML is in the DOM.
- * Sets up position grid clicks and toggle behavior.
- */
+// ─── Rendering ───
+
+function _overlayRenderCards(prefix) {
+    const st = _overlayState(prefix);
+    const container = document.getElementById(`${prefix}-overlay-cards`);
+    if (!container) return;
+    const fonts = _overlayFontsCache.length ? _overlayFontsCache : [{ name: 'DejaVu Sans' }];
+    const fontOpts = fonts.map(f => `<option value="${escapeAttr(f.name)}">${escapeHtml(f.name)}</option>`).join('');
+
+    container.innerHTML = st.texts.map((el, i) => `
+        <div class="overlay-card" data-card-idx="${i}" style="border:1px solid var(--border-color); border-radius:6px; padding:0.5rem 0.5rem 0.45rem; margin-bottom:0.4rem;">
+            <div style="display:flex; gap:0.35rem; align-items:center;">
+                <input type="text" class="form-control" style="flex:1; font-size:0.8rem;" value="${escapeAttr(el.text)}" placeholder="{job_name}"
+                       oninput="overlaySetText('${prefix}', ${i}, this.value)">
+                <button type="button" class="btn-icon" style="padding:0.15rem 0.4rem;" title="Remove text" onclick="overlayRemoveText('${prefix}', ${i})">✕</button>
+            </div>
+            <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:0.35rem;">
+                <select class="form-control" style="flex:0 0 118px; font-size:0.75rem;" onchange="overlaySetProp('${prefix}', ${i}, 'font', this.value)">${fontOpts}</select>
+                <input type="number" class="form-control" style="width:56px; font-size:0.75rem;" min="1" max="20" value="${el.font_size}" title="Size (% of image height)" oninput="overlaySetProp('${prefix}', ${i}, 'font_size', parseInt(this.value) || 5)">
+                <label style="display:flex; align-items:center; gap:0.25rem; font-size:0.75rem; cursor:pointer;"><input type="checkbox" ${el.bold ? 'checked' : ''} onchange="overlaySetProp('${prefix}', ${i}, 'bold', this.checked)">Bold</label>
+                <input type="color" value="${escapeAttr(el.color)}" title="Text color" style="width:22px; height:22px; border:none; padding:0; border-radius:50%; background:none; cursor:pointer;" oninput="overlaySetProp('${prefix}', ${i}, 'color', this.value)">
+                <input type="range" min="0" max="100" value="${Math.round((el.color_opacity ?? 1) * 100)}" title="Text opacity" style="flex:1; height:12px;" oninput="overlaySetProp('${prefix}', ${i}, 'color_opacity', parseInt(this.value) / 100)">
+            </div>
+            <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:0.3rem;">
+                <label style="display:flex; align-items:center; gap:0.25rem; font-size:0.75rem; cursor:pointer;"><input type="checkbox" ${el.background ? 'checked' : ''} onchange="overlaySetProp('${prefix}', ${i}, 'background', this.checked)">Background</label>
+                <input type="color" value="${escapeAttr(el.background_color)}" title="Background color" style="width:22px; height:22px; border:none; padding:0; border-radius:50%; background:none; cursor:pointer;" oninput="overlaySetProp('${prefix}', ${i}, 'background_color', this.value)">
+                <input type="range" min="0" max="100" value="${Math.round((el.background_opacity ?? 0.5) * 100)}" title="Background opacity" style="flex:1; height:12px;" oninput="overlaySetProp('${prefix}', ${i}, 'background_opacity', parseInt(this.value) / 100)">
+            </div>
+        </div>`).join('') || '<small style="color:var(--text-secondary);">No text elements yet.</small>';
+
+    // Keep each card's font select on the element's actual font
+    container.querySelectorAll('.overlay-card').forEach((card, i) => {
+        const sel = card.querySelector('select');
+        if (sel && st.texts[i]) sel.value = st.texts[i].font || 'DejaVu Sans';
+    });
+}
+
+function _overlayRenderStage(prefix) {
+    const st = _overlayState(prefix);
+    const layer = document.getElementById(`${prefix}-overlay-layer`);
+    if (!layer) return;
+
+    let html = '';
+    st.texts.forEach((el, i) => {
+        const bg = el.background
+            ? `background:${_overlayRgba(el.background_color, el.background_opacity ?? 0.5)}; border-radius:4px;`
+            : '';
+        const sample = escapeHtml(_overlayResolveSample(el.text)) || '<span style="opacity:0.45;">(empty)</span>';
+        html += `<div data-ov-item="text" data-ov-index="${i}" title="Drag to move" style="position:absolute; left:0; top:0; cursor:move; user-select:none; white-space:pre; padding:1px 4px; font-family:${_overlayFontFamily(el.font)}; color:${_overlayRgba(el.color, el.color_opacity ?? 1)}; ${bg}">${sample}</div>`;
+    });
+    const wm = st.watermark || {};
+    if (wm.enabled) {
+        const src = wm.image
+            ? `${API_BASE}/settings/watermark/${encodeURIComponent(wm.image)}`
+            : '/static/img/logo.png';
+        html += `<img data-ov-item="wm" src="${src}" alt="" draggable="false" title="Drag to move"
+            style="position:absolute; left:0; top:0; width:${wm.size || 8}%; opacity:${wm.opacity ?? 0.7}; cursor:move; user-select:none;">`;
+    }
+    layer.innerHTML = html;
+    _overlayPositionStage(prefix);
+}
+
+function _overlayPositionStage(prefix) {
+    const stage = document.getElementById(`${prefix}-overlay-stage`);
+    const layer = document.getElementById(`${prefix}-overlay-layer`);
+    if (!stage || !layer) return;
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
+    if (!width || !height) return;
+
+    const st = _overlayState(prefix);
+    layer.querySelectorAll('[data-ov-item]').forEach(item => {
+        const kind = item.dataset.ovItem;
+        const el = kind === 'wm' ? st.watermark : st.texts[parseInt(item.dataset.ovIndex, 10)];
+        if (!el) return;
+        if (kind === 'text') {
+            item.style.fontSize = Math.max(6, Math.round(height * (el.font_size || 5) / 100)) + 'px';
+        }
+        const geo = _overlayGeometry(el);
+        const boxW = item.offsetWidth;
+        const boxH = item.offsetHeight;
+        let px = width * geo.x / 100;
+        if (geo.h === 'center') px -= boxW / 2; else if (geo.h === 'right') px -= boxW;
+        let py = height * geo.y / 100;
+        if (geo.v === 'middle') py -= boxH / 2; else if (geo.v === 'bottom') py -= boxH;
+        px = Math.max(0, Math.min(px, width - boxW));
+        py = Math.max(0, Math.min(py, height - boxH));
+        item.style.left = px + 'px';
+        item.style.top = py + 'px';
+        item._ovLeftPct = px / width * 100;
+        item._ovTopPct = py / height * 100;
+    });
+}
+
+function _overlayUpdateWmPreview(prefix) {
+    const st = _overlayState(prefix);
+    const img = document.getElementById(`${prefix}-overlay-wm-preview`);
+    if (!img) return;
+    img.src = st.watermark.image
+        ? `${API_BASE}/settings/watermark/${encodeURIComponent(st.watermark.image)}`
+        : '/static/img/logo.png';
+    img.title = st.watermark.image ? 'Custom watermark' : 'Built-in logo';
+}
+
+function _overlaySetBase(prefix, url) {
+    const st = _overlayState(prefix);
+    st.baseUrl = url || null;
+    const img = document.getElementById(`${prefix}-overlay-base`);
+    const placeholder = document.getElementById(`${prefix}-overlay-placeholder`);
+    if (!img) return;
+    if (url) {
+        img.src = url;
+        img.style.display = 'block';
+        if (placeholder) placeholder.style.display = 'none';
+        setTimeout(() => _overlayPositionStage(prefix), 80);
+    } else {
+        img.removeAttribute('src');
+        img.style.display = 'none';
+        if (placeholder) placeholder.style.display = 'flex';
+    }
+}
+
+// ─── Initialization ───
+
+function _overlayMountDrag(prefix) {
+    const layer = document.getElementById(`${prefix}-overlay-layer`);
+    const stage = document.getElementById(`${prefix}-overlay-stage`);
+    if (!layer || !stage || layer._ovDragMounted) return;
+    layer._ovDragMounted = true;
+
+    layer.addEventListener('pointerdown', (e) => {
+        const item = e.target.closest('[data-ov-item]');
+        if (!item) return;
+        e.preventDefault();
+        const st = _overlayState(prefix);
+        const kind = item.dataset.ovItem;
+        const index = parseInt(item.dataset.ovIndex || '0', 10);
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const startLeft = item._ovLeftPct ?? 0;
+        const startTop = item._ovTopPct ?? 0;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let moved = false;
+
+        const onMove = (ev) => {
+            const target = kind === 'wm' ? st.watermark : st.texts[index];
+            if (!target) return;
+            target.x = Math.max(0, Math.min(100, startLeft + (ev.clientX - startX) / rect.width * 100));
+            target.y = Math.max(0, Math.min(100, startTop + (ev.clientY - startY) / rect.height * 100));
+            target.h_align = 'left';
+            target.v_align = 'top';
+            moved = true;
+            _overlayPositionStage(prefix);
+        };
+        const onUp = () => {
+            document.removeEventListener('pointermove', onMove);
+            document.removeEventListener('pointerup', onUp);
+            if (moved) _overlayNotifyChange(prefix);
+        };
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', onUp);
+    });
+
+    if (!window._overlayResizeBound) {
+        window._overlayResizeBound = true;
+        window.addEventListener('resize', () => {
+            Object.keys(_overlayStates).forEach(p => _overlayPositionStage(p));
+        });
+    }
+}
+
 function initOverlayWidget(prefix, opts = {}) {
+    const st = _overlayState(prefix);
+    st.onChange = opts.onChange || null;
+
     const cb = document.getElementById(`${prefix}-overlay-enabled`);
     const fields = document.getElementById(`${prefix}-overlay-fields`);
     if (!cb || !fields) return;
 
-    // Toggle visibility
     cb.addEventListener('change', () => {
         if (cb.checked) {
             fields.classList.remove('disabled');
             if (!_overlayFontsLoaded) loadOverlayFonts();
+            _overlayRenderStage(prefix);
         } else {
             fields.classList.add('disabled');
         }
         if (opts.onToggle) opts.onToggle(cb.checked);
+        _overlayNotifyChange(prefix);
     });
 
-    // Position grid clicks
-    const grid = document.getElementById(`${prefix}-overlay-grid`);
-    if (grid) {
-        grid.querySelectorAll('.pos-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                grid.querySelectorAll('.pos-btn').forEach(b => b.classList.remove('active'));
-                btn.classList.add('active');
-                if (opts.onChange) opts.onChange();
-            });
+    const target = document.getElementById(`${prefix}-overlay-target`);
+    if (target) target.addEventListener('change', () => _overlayNotifyChange(prefix));
+
+    const wmCb = document.getElementById(`${prefix}-overlay-wm-enabled`);
+    if (wmCb) {
+        wmCb.addEventListener('change', () => {
+            st.watermark.enabled = wmCb.checked;
+            const wmFields = document.getElementById(`${prefix}-overlay-wm-fields`);
+            if (wmFields) wmFields.classList.toggle('disabled', !wmCb.checked);
+            _overlayRenderStage(prefix);
+            _overlayNotifyChange(prefix);
         });
     }
+    const wmSize = document.getElementById(`${prefix}-overlay-wm-size`);
+    if (wmSize) {
+        wmSize.addEventListener('input', () => {
+            st.watermark.size = parseInt(wmSize.value) || 8;
+            _overlayRenderStage(prefix);
+            _overlayNotifyChange(prefix);
+        });
+    }
+    const wmOpacity = document.getElementById(`${prefix}-overlay-wm-opacity`);
+    if (wmOpacity) {
+        wmOpacity.addEventListener('input', () => {
+            st.watermark.opacity = (parseInt(wmOpacity.value) || 70) / 100;
+            _overlayRenderStage(prefix);
+            _overlayNotifyChange(prefix);
+        });
+    }
+    const wmFile = document.getElementById(`${prefix}-overlay-wm-file`);
+    if (wmFile) wmFile.addEventListener('change', () => overlayUploadWatermark(prefix, wmFile));
 
-    // Opacity label sync
-    const opSlider = document.getElementById(`${prefix}-overlay-bg-opacity`);
-    const opLabel = document.getElementById(`${prefix}-overlay-opacity-label`);
-    if (opSlider && opLabel) {
-        opSlider.addEventListener('input', () => { opLabel.textContent = opSlider.value + '%'; });
-    }
-    const colorOpSlider = document.getElementById(`${prefix}-overlay-color-opacity`);
-    const colorOpLabel = document.getElementById(`${prefix}-overlay-color-opacity-label`);
-    if (colorOpSlider && colorOpLabel) {
-        colorOpSlider.addEventListener('input', () => { colorOpLabel.textContent = colorOpSlider.value + '%'; });
-    }
+    _overlayMountDrag(prefix);
+    _overlayRenderCards(prefix);
+    _overlayUpdateWmPreview(prefix);
 }
 
-/** Read overlay config from any widget by prefix. Returns config object or null. */
 function readOverlayConfig(prefix) {
     const cb = document.getElementById(`${prefix}-overlay-enabled`);
     if (!cb || !cb.checked) return null;
-    const text = document.getElementById(`${prefix}-overlay-text`)?.value || '';
-    const wmCb = document.getElementById(`${prefix}-overlay-wm-enabled`);
-    const watermark = wmCb ? {
-        enabled: wmCb.checked,
-        position: document.getElementById(`${prefix}-overlay-wm-position`)?.value || 'bottom-right',
-        size: parseInt(document.getElementById(`${prefix}-overlay-wm-size`)?.value) || 8,
-        opacity: (parseInt(document.getElementById(`${prefix}-overlay-wm-opacity`)?.value || '70')) / 100,
-    } : null;
-    if (!text.trim() && !(watermark && watermark.enabled)) return null;
-    const grid = document.getElementById(`${prefix}-overlay-grid`);
-    const activeBtn = grid?.querySelector('.pos-btn.active');
-    const targetEl = document.getElementById(`${prefix}-overlay-target`);
+    const st = _overlayState(prefix);
+    const texts = st.texts
+        .filter(el => String(el.text || '').trim())
+        .map(el => ({ ...el }));
+    const wmEnabled = !!document.getElementById(`${prefix}-overlay-wm-enabled`)?.checked;
+    if (!texts.length && !wmEnabled) return null;
+
+    const target = document.getElementById(`${prefix}-overlay-target`);
     return {
         enabled: true,
-        text,
-        font: document.getElementById(`${prefix}-overlay-font`)?.value || 'DejaVu Sans',
-        font_size: parseInt(document.getElementById(`${prefix}-overlay-size`)?.value) || 5,
-        bold: document.getElementById(`${prefix}-overlay-bold`)?.checked || false,
-        color: document.getElementById(`${prefix}-overlay-color`)?.value || '#FFFFFF',
-        color_opacity: parseInt(document.getElementById(`${prefix}-overlay-color-opacity`)?.value || '100') / 100,
-        position: activeBtn?.dataset.pos || 'bottom-left',
-        background: document.getElementById(`${prefix}-overlay-bg`)?.checked !== false,
-        background_color: document.getElementById(`${prefix}-overlay-bg-color`)?.value || '#000000',
-        background_opacity: parseInt(document.getElementById(`${prefix}-overlay-bg-opacity`)?.value || '50') / 100,
-        ...(targetEl ? { target: targetEl.value } : {}),
-        ...(watermark ? { watermark } : {})
+        texts,
+        watermark: { ...st.watermark, enabled: wmEnabled },
+        ...(target ? { target: target.value } : {}),
     };
 }
 
-/** Write overlay config into any widget by prefix. */
 function writeOverlayConfig(prefix, config) {
-    if (!config) return;
-    const el = id => document.getElementById(`${prefix}-overlay-${id}`);
-    if (el('enabled')) el('enabled').checked = !!config.enabled;
+    const source = config || {};
+    const normalized = _normalizeOverlayConfig(source);
+    const st = _overlayState(prefix);
+    st.texts = normalized.texts;
+    st.watermark = normalized.watermark;
+
+    const cb = document.getElementById(`${prefix}-overlay-enabled`);
+    if (cb) cb.checked = !!source.enabled;
     const fields = document.getElementById(`${prefix}-overlay-fields`);
-    if (fields) {
-        if (config.enabled) {
-            fields.classList.remove('disabled');
-        } else {
-            fields.classList.add('disabled');
-        }
-    }
-    if (el('text')) el('text').value = config.text || '';
-    if (el('font')) el('font').value = config.font || 'DejaVu Sans';
-    if (el('size')) el('size').value = config.font_size || 5;
-    if (el('bold')) el('bold').checked = !!config.bold;
-    if (el('color')) el('color').value = config.color || '#FFFFFF';
-    if (el('color-opacity')) el('color-opacity').value = Math.round((config.color_opacity ?? 1.0) * 100);
-    const colorOpLabel = document.getElementById(`${prefix}-overlay-color-opacity-label`);
-    if (colorOpLabel) colorOpLabel.textContent = Math.round((config.color_opacity ?? 1.0) * 100) + '%';
-    if (el('bg')) el('bg').checked = config.background !== false;
-    if (el('bg-color')) el('bg-color').value = config.background_color || '#000000';
-    if (el('bg-opacity')) el('bg-opacity').value = Math.round((config.background_opacity ?? 0.5) * 100);
-    if (el('target') && config.target) el('target').value = config.target;
-    // Watermark
-    if (el('wm-enabled')) el('wm-enabled').checked = !!(config.watermark && config.watermark.enabled);
-    if (el('wm-position') && config.watermark?.position) el('wm-position').value = config.watermark.position;
-    if (el('wm-size') && config.watermark?.size) el('wm-size').value = config.watermark.size;
-    if (el('wm-opacity') && config.watermark?.opacity != null) {
-        el('wm-opacity').value = Math.round(config.watermark.opacity * 100);
-    }
-    const opLabel = document.getElementById(`${prefix}-overlay-opacity-label`);
-    if (opLabel) opLabel.textContent = Math.round((config.background_opacity ?? 0.5) * 100) + '%';
-    // Set position
-    const grid = document.getElementById(`${prefix}-overlay-grid`);
-    if (grid && config.position) {
-        grid.querySelectorAll('.pos-btn').forEach(b => b.classList.remove('active'));
-        const match = grid.querySelector(`[data-pos="${config.position}"]`);
-        if (match) match.classList.add('active');
-    }
+    if (fields) fields.classList.toggle('disabled', !(cb && cb.checked));
+
+    const target = document.getElementById(`${prefix}-overlay-target`);
+    if (target && source.target) target.value = source.target;
+
+    const wmCb = document.getElementById(`${prefix}-overlay-wm-enabled`);
+    if (wmCb) wmCb.checked = !!st.watermark.enabled;
+    const wmFields = document.getElementById(`${prefix}-overlay-wm-fields`);
+    if (wmFields) wmFields.classList.toggle('disabled', !st.watermark.enabled);
+    const wmSize = document.getElementById(`${prefix}-overlay-wm-size`);
+    if (wmSize) wmSize.value = st.watermark.size || 8;
+    const wmOpacity = document.getElementById(`${prefix}-overlay-wm-opacity`);
+    if (wmOpacity) wmOpacity.value = Math.round((st.watermark.opacity ?? 0.7) * 100);
+
+    _overlayRenderCards(prefix);
+    _overlayUpdateWmPreview(prefix);
+    _overlayRenderStage(prefix);
 }
 
 /** Mount an overlay widget into a container element. */
@@ -4137,24 +4458,15 @@ function mountOverlayWidget(containerId, prefix, opts = {}) {
 async function loadOverlayFonts() {
     try {
         _overlayFontsCache = await apiRequest('/videos/fonts');
-        // Update all font selects currently in the DOM
-        document.querySelectorAll('[id$="-overlay-font"]').forEach(sel => {
-            sel.innerHTML = _overlayFontsCache.map(f =>
-                `<option value="${f.name}">${f.name}</option>`
-            ).join('');
-        });
         _overlayFontsLoaded = true;
+        Object.keys(_overlayStates).forEach(p => _overlayRenderCards(p));
     } catch (e) {
         console.error('Failed to load fonts:', e);
     }
 }
 
-// ─── Build Modal Overlay (with live preview) ───
+// ─── Per-context wiring (build dialog, create-job, edit-job) ───
 
-/**
- * Target of the job's persisted text overlay: 'timelapse' (default),
- * 'snapshots' (baked into captures at capture time) or 'both'.
- */
 function jobOverlayTarget(job) {
     try {
         const cfg = job.auto_build_text_overlay ? JSON.parse(job.auto_build_text_overlay) : null;
@@ -4171,7 +4483,6 @@ function initBuildOverlayForJob(job) {
         // The overlay is already (or also) baked into the snapshots — the
         // per-build overlay widget would double-stamp, so replace it with a
         // note explaining what this build will produce.
-        resetOverlayPreview();
         const container = document.getElementById('build-overlay-container');
         if (container) {
             const message = target === 'both'
@@ -4187,138 +4498,66 @@ function initBuildOverlayForJob(job) {
 function initBuildOverlay() {
     mountOverlayWidget('build-overlay-container', 'build', {
         label: 'Add Text Overlay',
-        onchange: 'debouncedOverlayPreview()',
-        onToggle: (enabled) => { if (enabled) debouncedOverlayPreview(); else resetOverlayPreview(); },
-        onChange: () => debouncedOverlayPreview(),
     });
-}
-
-function debouncedOverlayPreview() {
-    clearTimeout(_overlayPreviewTimeout);
-    _overlayPreviewTimeout = setTimeout(updateOverlayPreview, 400);
-    // Sync opacity label
-    const opSlider = document.getElementById('build-overlay-bg-opacity');
-    const opLabel = document.getElementById('build-overlay-opacity-label');
-    if (opSlider && opLabel) opLabel.textContent = opSlider.value + '%';
-}
-
-async function updateOverlayPreview() {
-    const config = readOverlayConfig('build');
-    const captureId = window._overlayPreviewCaptureId;
-    if (!config || !captureId) { resetOverlayPreview(); return; }
-
-    try {
-        const resp = await fetch(`${API_BASE}/videos/text-overlay-preview`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Referer': window.location.href },
-            body: JSON.stringify({ capture_id: captureId, config, job_name: window._overlayJobName || 'Sample Job' })
-        });
-        if (!resp.ok) { console.error('Build overlay preview API error:', resp.status); return; }
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
-        const img = document.getElementById('job-preview-img');
-        if (img) {
-            if (img._overlayUrl) URL.revokeObjectURL(img._overlayUrl);
-            img._overlayUrl = url;
-            img.src = url;
-        }
-    } catch (e) { console.error('Overlay preview error:', e); }
-}
-
-function resetOverlayPreview() {
-    const img = document.getElementById('job-preview-img');
-    if (img) {
-        if (img._overlayUrl) {
-            URL.revokeObjectURL(img._overlayUrl);
-            img._overlayUrl = null;
-        }
-        // Restore original thumbnail
-        if (img._originalSrc) {
-            img.src = img._originalSrc;
-        }
+    if (window._overlayPreviewCaptureId) {
+        _overlaySetBase('build', `${API_BASE}/captures/${window._overlayPreviewCaptureId}/image`);
     }
 }
 
-// ─── Auto-Build Overlay (create-job and edit-job) ───
-
-let _createOverlayPreviewTimeout = null;
-
-function initCreateJobOverlay() {
-    const triggerCreatePreview = () => {
-        clearTimeout(_createOverlayPreviewTimeout);
-        _createOverlayPreviewTimeout = setTimeout(() => updateOverlayFromUrl('create-ab'), 300);
-    };
-
-    mountOverlayWidget('create-ab-overlay-container', 'create-ab', {
-        label: 'Add Text Overlay',
-        showPreview: true,
-        showTarget: true,
-        onchange: '_createAbOverlayChanged()',
-        onToggle: (enabled) => { if (enabled) fetchOverlayPreviewFromUrl('create-ab'); },
-        onChange: () => triggerCreatePreview(),
-    });
-    window._createAbOverlayChanged = triggerCreatePreview;
+function resetOverlayPreview() {
+    // Kept for compatibility with the surrounding modals: restores the outer
+    // build-modal preview to the plain capture (it is no longer overlaid;
+    // editing happens in the widget's own WYSIWYG stage).
+    const img = document.getElementById('job-preview-img');
+    if (img && img._originalSrc) img.src = img._originalSrc;
 }
 
-let _editOverlayPreviewTimeout = null;
+function initCreateJobOverlay() {
+    mountOverlayWidget('create-ab-overlay-container', 'create-ab', {
+        label: 'Add Text Overlay',
+        showTarget: true,
+        onToggle: (enabled) => {
+            if (enabled && !_overlayState('create-ab').baseUrl) {
+                fetchOverlayPreviewFromUrl('create-ab');
+            }
+        },
+    });
+}
 
 function initEditJobOverlay(job) {
-    // Store job context for preview
     window._editOverlayJob = job;
-
-    const triggerEditPreview = () => {
-        clearTimeout(_editOverlayPreviewTimeout);
-        _editOverlayPreviewTimeout = setTimeout(() => updateGenericOverlayPreview('edit-ab', job), 300);
-    };
-
     mountOverlayWidget('edit-ab-overlay-container', 'edit-ab', {
         label: 'Add Text Overlay',
-        showPreview: true,
         showTarget: true,
-        onchange: '_editAbOverlayChanged()',
-        onToggle: (enabled) => { if (enabled) triggerEditPreview(); },
-        onChange: () => triggerEditPreview(),
+        onChange: () => {
+            // Re-run the edit form's dirty-tracking (the snapshot includes the
+            // full overlay config)
+            const el = document.getElementById('edit-ab-overlay-enabled');
+            if (el) el.dispatchEvent(new Event('input', { bubbles: true }));
+        },
     });
 
-    // Expose for inline onchange attr
-    window._editAbOverlayChanged = triggerEditPreview;
-
-    // Load existing config from job
+    // Load existing config from the job
     if (job.auto_build_text_overlay) {
         try {
             const config = JSON.parse(job.auto_build_text_overlay);
             if (config) writeOverlayConfig('edit-ab', config);
-        } catch (e) {}
+        } catch (e) { /* ignore invalid config */ }
     }
 
-    // Load preview image from latest capture
+    // Base image: the job's latest capture, else a frame from its URL
     loadOverlayPreviewImage('edit-ab', job);
 }
 
 async function loadOverlayPreviewImage(prefix, job) {
-    const img = document.getElementById(`${prefix}-overlay-preview-img`);
-    const placeholder = document.getElementById(`${prefix}-overlay-preview-placeholder`);
-    if (!img) return;
-
+    const placeholder = document.getElementById(`${prefix}-overlay-placeholder`);
     if (placeholder) placeholder.innerHTML = '<div style="font-size:0.8rem; color:var(--text-secondary);">Loading preview…</div>';
 
     try {
-        // Use the job's latest capture for the preview
         const capsData = await apiRequest('/captures/', { query: { job_id: job.id, page_size: 1, sort_order: 'desc' } });
         if (capsData.captures && capsData.captures.length > 0) {
-            const cap = capsData.captures[0];
-            img._captureId = cap.id;
-            img._originalSrc = `${API_BASE}/captures/${cap.id}/image`;
-            img.src = img._originalSrc;
-            img.style.display = 'block';
-            if (placeholder) placeholder.style.display = 'none';
-            // If overlay is already enabled, render preview
-            const cb = document.getElementById(`${prefix}-overlay-enabled`);
-            if (cb && cb.checked) {
-                setTimeout(() => updateGenericOverlayPreview(prefix, job), 200);
-            }
+            _overlaySetBase(prefix, `${API_BASE}/captures/${capsData.captures[0].id}/image`);
         } else {
-            // No captures -- try to fetch from the job's URL
             showOverlayPreviewPlaceholder(prefix, 'No captures yet', job.url);
         }
     } catch (e) {
@@ -4328,8 +4567,10 @@ async function loadOverlayPreviewImage(prefix, job) {
 }
 
 function showOverlayPreviewPlaceholder(prefix, message, streamUrl) {
-    const placeholder = document.getElementById(`${prefix}-overlay-preview-placeholder`);
+    const placeholder = document.getElementById(`${prefix}-overlay-placeholder`);
+    const base = document.getElementById(`${prefix}-overlay-base`);
     if (!placeholder) return;
+    if (base) base.style.display = 'none';
     const refreshBtn = streamUrl
         ? `<button type="button" class="btn btn-secondary" style="font-size:0.75rem; padding:0.3rem 0.6rem; margin-top:0.4rem;" onclick="fetchOverlayPreviewFromUrl('${prefix}')">
                Fetch Preview
@@ -4345,13 +4586,10 @@ function showOverlayPreviewPlaceholder(prefix, message, streamUrl) {
             <div style="font-size:0.8rem;">${message}</div>
             ${refreshBtn}
         </div>`;
+    placeholder.style.display = 'flex';
 }
 
 async function fetchOverlayPreviewFromUrl(prefix) {
-    const placeholder = document.getElementById(`${prefix}-overlay-preview-placeholder`);
-    const img = document.getElementById(`${prefix}-overlay-preview-img`);
-    if (!img) return;
-
     // Determine URL source based on context
     let url;
     if (prefix === 'create-ab') {
@@ -4364,94 +4602,19 @@ async function fetchOverlayPreviewFromUrl(prefix) {
         return;
     }
 
+    const placeholder = document.getElementById(`${prefix}-overlay-placeholder`);
     if (placeholder) placeholder.innerHTML = '<div style="font-size:0.8rem; color:var(--text-secondary);">Loading preview…</div>';
 
     try {
         const result = await apiRequest('/jobs/test-url', { method: 'POST', body: { url } });
         if (result.success && result.image_data) {
-            img._base64 = result.image_data;
-            img._originalSrc = result.image_data;
-            img.src = result.image_data;
-            img.style.display = 'block';
-            if (placeholder) placeholder.style.display = 'none';
-            // If overlay is enabled, render with overlay
-            const cb = document.getElementById(`${prefix}-overlay-enabled`);
-            if (cb && cb.checked) {
-                setTimeout(() => updateOverlayFromUrl(prefix), 100);
-            }
+            _overlaySetBase(prefix, result.image_data);
         } else {
             showOverlayPreviewPlaceholder(prefix, 'Could not fetch preview', url);
         }
     } catch (e) {
         showOverlayPreviewPlaceholder(prefix, 'Could not fetch preview', url);
     }
-}
-
-async function updateOverlayFromUrl(prefix) {
-    const config = readOverlayConfig(prefix);
-    const img = document.getElementById(`${prefix}-overlay-preview-img`);
-    if (!img) return;
-    if (!config) {
-        if (img._originalSrc) img.src = img._originalSrc;
-        if (img._overlayUrl) { URL.revokeObjectURL(img._overlayUrl); img._overlayUrl = null; }
-        return;
-    }
-    // Need either capture_id or base64
-    const hasCaptureId = img._captureId;
-    const hasBase64 = img._base64;
-    if (!hasCaptureId && !hasBase64) return;
-
-    const jobName = prefix === 'create-ab'
-        ? (document.getElementById('job_name')?.value || 'New Job')
-        : (window._editOverlayJob?.name || 'Sample Job');
-
-    try {
-        const body = { config, job_name: jobName };
-        if (hasCaptureId) body.capture_id = img._captureId;
-        else body.image_data = img._base64;
-
-        const resp = await fetch(`${API_BASE}/videos/text-overlay-preview`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Referer': window.location.href },
-            body: JSON.stringify(body)
-        });
-        if (!resp.ok) throw new Error('Preview failed');
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
-        if (img._overlayUrl) URL.revokeObjectURL(img._overlayUrl);
-        img._overlayUrl = url;
-        img.src = url;
-    } catch (e) { console.error('Overlay preview error:', e); }
-}
-
-async function updateGenericOverlayPreview(prefix, job) {
-    const config = readOverlayConfig(prefix);
-    const img = document.getElementById(`${prefix}-overlay-preview-img`);
-    if (!img) return;
-    // Delegate to URL-based previewer if we have base64 but no capture
-    if (!img._captureId && img._base64) {
-        return updateOverlayFromUrl(prefix);
-    }
-    if (!img._captureId) return;
-    if (!config) {
-        // Restore original
-        if (img._originalSrc) img.src = img._originalSrc;
-        if (img._overlayUrl) { URL.revokeObjectURL(img._overlayUrl); img._overlayUrl = null; }
-        return;
-    }
-    try {
-        const resp = await fetch(`${API_BASE}/videos/text-overlay-preview`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Referer': window.location.href },
-            body: JSON.stringify({ capture_id: img._captureId, config, job_name: job.name || 'Sample Job' })
-        });
-        if (!resp.ok) { console.error('Overlay preview API error:', resp.status); return; }
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
-        if (img._overlayUrl) URL.revokeObjectURL(img._overlayUrl);
-        img._overlayUrl = url;
-        img.src = url;
-    } catch (e) { console.error('Edit overlay preview error:', e); }
 }
 
 async function processVideo(event) {
@@ -4516,6 +4679,9 @@ let _modalHistoryDepth = 0;
 function showModal(modalId) {
     const modal = document.getElementById(modalId);
     modal.classList.add('active');
+
+    // Overlay widgets measure their WYSIWYG stage — re-flow once visible
+    _overlayReflowAll();
     
     // Always scroll to top when opening any modal
     const modalContent = modal.querySelector('.modal-content');

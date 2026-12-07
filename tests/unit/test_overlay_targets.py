@@ -166,3 +166,71 @@ def test_bake_overlay_with_watermark_only(tmp_path):
     assert result == str(src)
     with Image.open(src) as baked:
         assert baked.size == (200, 120)
+
+
+# ─── v2: multiple free-positioned text elements + custom watermark ───
+
+def _pixel_predicate(out, x0, x1, y0, y1, pred):
+    w, _ = out.size
+    data = out.convert('RGB').tobytes()
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            i = (y * w + x) * 3
+            if pred(data[i], data[i + 1], data[i + 2]):
+                return True
+    return False
+
+
+def test_render_multiple_text_elements_at_free_positions():
+    img = Image.new('RGB', (400, 300), (20, 20, 20))
+    config = {'enabled': True, 'texts': [
+        {'text': 'TOP', 'font_size': 10, 'background': False, 'color': '#FF0000',
+         'x': 50, 'y': 5, 'h_align': 'center', 'v_align': 'top'},
+        {'text': 'BOTTOM', 'font_size': 10, 'background': False, 'color': '#00FF00',
+         'x': 50, 'y': 95, 'h_align': 'center', 'v_align': 'bottom'},
+    ]}
+    out = text_overlay.apply_overlay(img, config, {})
+    w, h = out.size
+
+    assert _pixel_predicate(out, 0, w, 0, h // 3, lambda r, g, b: r > 180 and g < 80)
+    assert _pixel_predicate(out, 0, w, 2 * h // 3, h, lambda r, g, b: g > 180 and r < 80)
+
+
+def test_legacy_grid_config_renders_in_the_same_corner():
+    img = Image.new('RGB', (320, 200), (255, 255, 255))
+    config = {
+        'enabled': True, 'text': 'hello', 'font_size': 12, 'position': 'bottom-left',
+        'color': '#000000', 'background': True,
+        'background_color': '#00FF00', 'background_opacity': 1.0,
+    }
+    out = text_overlay.render_overlay(img, config, {})
+    w, h = out.size
+
+    assert _pixel_predicate(out, 0, w // 2, h // 2, h, lambda r, g, b: g > 180 and r < 80)
+    assert not _pixel_predicate(out, w // 2, w, 0, h // 2, lambda r, g, b: g > 180 and r < 80)
+
+
+def test_watermark_free_position_center():
+    img = Image.new('RGB', (400, 300), (255, 255, 255))
+    wm = {'enabled': True, 'size': 25, 'opacity': 1.0,
+          'x': 50, 'y': 50, 'h_align': 'center', 'v_align': 'middle'}
+    out = text_overlay.render_watermark(img, wm)
+
+    assert _pixel_predicate(out, 100, 300, 75, 225, lambda r, g, b: (r, g, b) != (255, 255, 255))
+
+
+def test_custom_watermark_loading(tmp_path, monkeypatch):
+    from backend import config as backend_config
+    monkeypatch.setattr(backend_config, 'DATA_DIR', tmp_path)
+    wm_dir = tmp_path / 'watermarks'
+    wm_dir.mkdir()
+    Image.new('RGBA', (60, 20), (255, 0, 0, 255)).save(wm_dir / 'abc123.png')
+    text_overlay._custom_watermark_cache.clear()
+
+    loaded = text_overlay._load_custom_watermark('abc123.png')
+    assert loaded is not None and loaded.size == (60, 20)
+
+    assert text_overlay._load_custom_watermark('../evil.png') is None
+    assert text_overlay._load_custom_watermark('..\\evil.png') is None
+    assert text_overlay._load_custom_watermark('') is None
+    text_overlay._custom_watermark_cache.clear()
