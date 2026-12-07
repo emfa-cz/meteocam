@@ -38,9 +38,9 @@ RUN mkdir -p /app/data /captures /timelapses /imports /app/import-staging
 # Add build metadata
 LABEL org.opencontainers.image.title="Meteocam" \
       org.opencontainers.image.description="Configuration and management tool for timelapse videos" \
-      org.opencontainers.image.vendor="kernelkaribou" \
-      org.opencontainers.image.source="https://github.com/kernelkaribou/chronosnap" \
-      org.opencontainers.image.version="3.0.0"
+      org.opencontainers.image.vendor="emfa-cz" \
+      org.opencontainers.image.source="https://github.com/emfa-cz/meteocam" \
+      org.opencontainers.image.version="3.8.1"
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1

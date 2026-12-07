@@ -17,7 +17,7 @@ application. It captures images from RTSP streams, USB webcams, and Raspberry Pi
 camera modules on configurable schedules, then builds timelapse videos from those
 captures.
 
-- **Repository:** `kernelkaribou/chronosnap`
+- **Repository:** `emfa-cz/meteocam`
 - **Current version:** read from the `VERSION` file at repo root — do not hardcode
   a version number anywhere else (grep before assuming a version is current)
 - **Stack:** FastAPI (Python 3.13) backend, vanilla JS frontend, SQLite (WAL mode),
@@ -179,8 +179,8 @@ For JS/CSS-only changes to a running dev container, a hard refresh
 
 ## Docker & CI/CD
 
-- Production image: `ghcr.io/kernelkaribou/chronosnap:latest`; dev pre-release:
-  `ghcr.io/kernelkaribou/chronosnap:dev` (built automatically on push to `dev`).
+- Production image: `ghcr.io/emfa-cz/meteocam:latest`; dev pre-release:
+  `ghcr.io/emfa-cz/meteocam:dev` (built automatically on push to `dev`).
 - Health check: `GET /health`.
 - Production hosts use **NFSv3 mounts** — avoid `chmod` in the image on
   volume-mounted directories.
@@ -224,6 +224,6 @@ re-suggested as new. Trim to the last 2 entries when adding a new one.
 - **UI theming standardization** — CSS token system, button semantics, inline
   style extraction, mobile responsiveness, theme presets.
 - **Home Assistant integration** — plan exists for a HACS-installable custom
-  integration (`ha-chronosnap`).
+  integration (`ha-meteocam`).
 - **Animated WebP export** — alternative to GIF for smaller file sizes (same
   FFmpeg pipeline, different output format).

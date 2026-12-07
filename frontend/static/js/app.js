@@ -40,7 +40,7 @@ const TEMPLATE_VARS = [
 ];
 const NAMING_PATTERN_VARS = TEMPLATE_VARS.filter(v => v.ctx !== 'overlay').map(v => v.name);
 const TEXT_OVERLAY_VARS   = TEMPLATE_VARS.filter(v => v.ctx !== 'naming').map(v => v.name);
-const TEMPLATE_VARS_DOC   = 'https://github.com/kernelkaribou/chronosnap#template-variables';
+const TEMPLATE_VARS_DOC   = 'https://github.com/emfa-cz/meteocam#template-variables';
 
 function renderVarHints(vars) {
     return vars.map(v => `<code>{${v}}</code>`).join(' ');
@@ -6358,7 +6358,7 @@ async function loadSettings() {
             const badge = document.getElementById('update-badge');
             if (badge) {
                 badge.textContent = `v${ver.latest} available`;
-                badge.href = ver.release_url || 'https://github.com/kernelkaribou/chronosnap/releases';
+                badge.href = ver.release_url || 'https://github.com/emfa-cz/meteocam/releases';
                 badge.style.display = '';
             }
         }

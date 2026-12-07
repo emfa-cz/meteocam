@@ -77,7 +77,7 @@ async def get_version(request: Request):
         import json
 
         req = urllib.request.Request(
-            "https://api.github.com/repos/kernelkaribou/chronosnap/releases/latest",
+            "https://api.github.com/repos/emfa-cz/meteocam/releases/latest",
             headers={"Accept": "application/vnd.github.v3+json", "User-Agent": "meteocam"}
         )
         with urllib.request.urlopen(req, timeout=5) as resp:

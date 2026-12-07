@@ -9,7 +9,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     reviewers:
-      - "kernelkaribou"
+      - "emfa-cz"
     labels:
       - "dependencies"
       - "github-actions"
@@ -26,7 +26,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     reviewers:
-      - "kernelkaribou"
+      - "emfa-cz"
     labels:
       - "dependencies"
       - "docker"
