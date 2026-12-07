@@ -341,6 +341,20 @@
                     </div>
                 </div>
 
+                <!-- Capture calendar (per-day counts; click a day to filter) -->
+                <div class="gallery-card" style="padding:0.6rem 0.75rem; margin-bottom:0.75rem;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:0.4rem;">
+                        <button class="ribbon-icon-btn" onclick="shiftCaptureCalendar(-1)" title="Previous month">‹</button>
+                        <strong id="captures-calendar-title" style="font-size:0.85rem;"></strong>
+                        <button class="ribbon-icon-btn" onclick="shiftCaptureCalendar(1)" title="Next month">›</button>
+                    </div>
+                    <div id="captures-calendar" style="display:grid; grid-template-columns:repeat(7, 1fr); gap:2px;"></div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.35rem;">
+                        <small id="captures-calendar-legend" style="color:var(--text-secondary); font-size:0.7rem;"></small>
+                        <button class="btn btn-sm btn-secondary" id="captures-calendar-clear" style="display:none; font-size:0.7rem; padding:0.15rem 0.5rem;" onclick="clearCalendarDayFilter()">Clear day filter ✕</button>
+                    </div>
+                </div>
+
                 <!-- Selection controls -->
                 <div class="selection-controls" id="selection-controls" style="display: none;">
                     <span class="ribbon-left" id="captures-selected-count">0 selected</span>

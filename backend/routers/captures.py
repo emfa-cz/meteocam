@@ -357,6 +357,55 @@ async def cleanup_orphaned_captures(request: OrphanedCleanupRequest):
     }
 
 
+@router.get("/calendar")
+async def capture_calendar(
+    job_id: Optional[int] = Query(None, description="Filter by job ID"),
+    month: Optional[str] = Query(None, description="Month as YYYY-MM (defaults to the current month)"),
+):
+    """Per-day capture counts for a month — calendar heatmap and gap detection."""
+    from calendar import monthrange
+    from datetime import date as _date
+
+    now = get_now()
+    if month:
+        try:
+            year, mon = (int(part) for part in month.split("-"))
+            start = _date(year, mon, 1)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="month must be formatted as YYYY-MM")
+    else:
+        start = _date(now.year, now.month, 1)
+
+    days_in_month = monthrange(start.year, start.month)[1]
+    next_month = _date(start.year + (start.month == 12), start.month % 12 + 1, 1)
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        params = [start.isoformat(), next_month.isoformat()]
+        job_clause = ""
+        if job_id is not None:
+            job_clause = " AND job_id = ?"
+            params.append(job_id)
+        cursor.execute(f"""
+            SELECT substr(captured_at, 1, 10) AS day, COUNT(*), COALESCE(SUM(file_size), 0)
+            FROM captures
+            WHERE captured_at >= ? AND captured_at < ?{job_clause}
+            GROUP BY day
+            ORDER BY day
+        """, params)
+        days = {
+            row[0]: {"count": row[1], "bytes": row[2]}
+            for row in cursor.fetchall()
+        }
+
+    return {
+        "month": f"{start.year:04d}-{start.month:02d}",
+        "days_in_month": days_in_month,
+        "start_weekday": start.weekday(),  # Monday = 0
+        "days": days,
+    }
+
+
 @router.get("/{capture_id}", response_model=CaptureResponse)
 async def get_capture(capture_id: int):
     """Get a specific capture by ID with job name and thumbnail info"""

@@ -104,7 +104,10 @@ Typical uses:
 
 ### Organization
 
-- Tags, favourites, filtering and side-by-side capture comparison
+- Tags, favourites, filtering, bulk actions (delete / favourite) and
+  side-by-side capture comparison
+- A **calendar view** of captures with per-day counts — spot recording gaps at
+  a glance and click a day to filter the gallery
 - Pin up to 3 jobs to the dashboard to see their latest snapshot at a glance
 - Every job has a stable live snapshot URL (`/<job-slug>`) that serves its
   newest capture as a plain JPEG — embeddable in any page

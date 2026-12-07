@@ -7848,6 +7848,7 @@ async function loadCaptures() {
         }
         
         await loadCapturesPage();
+        loadCaptureCalendar();
     } catch (error) {
         console.error('Failed to load captures:', error);
         showNotification('Failed to load captures', 'error');
@@ -8181,8 +8182,109 @@ function applyCaptureSortAndFilter() {
     // Illuminate reset button when any filters are active
     const hasFilters = jobFilter || selectedTags.length > 0 || startTime || endTime || capturesState.favoritesOnly;
     document.getElementById('captures-filter-reset').classList.toggle('active', hasFilters);
+
+    // Drop the calendar day marker when the date inputs no longer span exactly
+    // that day (e.g. the user edited them by hand)
+    if (_captureCalendar.day) {
+        const expectedStart = `${_captureCalendar.day}T00:00`;
+        if ((startTime || '') !== expectedStart) _captureCalendar.day = null;
+    }
     
     loadCapturesPage();
+    loadCaptureCalendar();
+}
+
+// ─── Capture calendar (per-day heatmap; click a day to filter) ───
+
+let _captureCalendar = { monthDate: null, day: null };
+
+function _calendarMonthString(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+async function loadCaptureCalendar(monthStr) {
+    const container = document.getElementById('captures-calendar');
+    if (!container) return;
+    if (!_captureCalendar.monthDate) _captureCalendar.monthDate = new Date();
+    if (monthStr) {
+        const [year, month] = monthStr.split('-').map(Number);
+        _captureCalendar.monthDate = new Date(year, month - 1, 1);
+    }
+    const month = monthStr || _calendarMonthString(_captureCalendar.monthDate);
+
+    const query = { month };
+    if (capturesState.jobFilter) query.job_id = capturesState.jobFilter;
+
+    let data;
+    try {
+        data = await apiRequest('/captures/calendar', { query });
+    } catch (error) {
+        console.error('Failed to load capture calendar:', error);
+        return;
+    }
+
+    const title = document.getElementById('captures-calendar-title');
+    const monthDate = new Date(`${data.month}-01T00:00:00`);
+    if (title) title.textContent = monthDate.toLocaleString('en', { month: 'long', year: 'numeric' });
+
+    const counts = data.days || {};
+    const maxCount = Math.max(1, ...Object.values(counts).map(d => d.count));
+    const totalCount = Object.values(counts).reduce((sum, d) => sum + d.count, 0);
+    const legend = document.getElementById('captures-calendar-legend');
+    if (legend) legend.textContent = totalCount ? `${totalCount} captures this month` : 'No captures this month';
+
+    const headers = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
+        .map(h => `<div style="text-align:center; font-size:0.65rem; color:var(--text-secondary);">${h}</div>`).join('');
+    const blanks = Array.from({ length: data.start_weekday }, () => '<div></div>').join('');
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const cells = Array.from({ length: data.days_in_month }, (_, i) => {
+        const dayNum = i + 1;
+        const iso = `${data.month}-${String(dayNum).padStart(2, '0')}`;
+        const info = counts[iso];
+        const ratio = info ? info.count / maxCount : 0;
+        const bg = info
+            ? `background: rgba(109, 158, 255, ${(0.18 + 0.72 * ratio).toFixed(2)});`
+            : 'background: rgba(127,127,127,0.07);';
+        const isSelected = _captureCalendar.day === iso;
+        const outline = isSelected
+            ? 'outline:2px solid var(--primary-color); outline-offset:-2px;'
+            : (iso === todayIso ? 'outline:1px dashed var(--border-color); outline-offset:-1px;' : '');
+        const tooltip = info
+            ? `${iso}: ${info.count} captures (${formatBytes(info.bytes)})`
+            : `${iso}: no captures`;
+        return `<div title="${tooltip}" onclick="applyCaptureCalendarDay('${iso}')"
+                     style="cursor:pointer; text-align:center; padding:0.3rem 0; border-radius:5px; font-size:0.7rem; color:var(--text-primary); ${bg} ${outline}">${dayNum}</div>`;
+    }).join('');
+
+    container.innerHTML = headers + blanks + cells;
+
+    const clearBtn = document.getElementById('captures-calendar-clear');
+    if (clearBtn) clearBtn.style.display = _captureCalendar.day ? '' : 'none';
+}
+
+function shiftCaptureCalendar(delta) {
+    const current = _captureCalendar.monthDate || new Date();
+    const next = new Date(current.getFullYear(), current.getMonth() + delta, 1);
+    loadCaptureCalendar(_calendarMonthString(next));
+}
+
+function applyCaptureCalendarDay(iso) {
+    _captureCalendar.day = iso;
+    const startEl = document.getElementById('captures-start-time');
+    const endEl = document.getElementById('captures-end-time');
+    if (startEl) startEl.value = `${iso}T00:00`;
+    if (endEl) endEl.value = `${iso}T23:59`;
+    applyCaptureSortAndFilter();
+}
+
+function clearCalendarDayFilter() {
+    _captureCalendar.day = null;
+    const startEl = document.getElementById('captures-start-time');
+    const endEl = document.getElementById('captures-end-time');
+    if (startEl) startEl.value = '';
+    if (endEl) endEl.value = '';
+    applyCaptureSortAndFilter();
 }
 
 function clearCaptureFilters() {
