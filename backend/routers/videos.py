@@ -3,7 +3,7 @@ Processed videos API endpoints
 """
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 import json
 import os
@@ -142,12 +142,128 @@ async def list_fonts():
     return get_available_fonts()
 
 
+def _overlay_preview_context(capture_id: Optional[int]) -> dict:
+    """Capture data that overlay previews need to mirror a real render.
+
+    `frame_number` is the capture's position in its job when it was taken,
+    which is what snapshot baking used for {frame} and {total_frames}.
+    """
+    context = {
+        'file_path': None,
+        'weather': None,
+        'captured_at': None,
+        'latitude': None,
+        'longitude': None,
+        'frame_number': None,
+    }
+    if not capture_id:
+        return context
+
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT c.file_path, c.weather, c.captured_at, j.latitude, j.longitude, "
+            "c.job_id FROM captures c LEFT JOIN jobs j ON j.id = c.job_id "
+            "WHERE c.id = ?",
+            (capture_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Capture not found")
+        (context['file_path'], context['weather'], context['captured_at'],
+         context['latitude'], context['longitude'], job_id) = row
+        if job_id is not None and context['captured_at']:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM captures WHERE job_id = ? AND captured_at <= ?",
+                (job_id, context['captured_at']),
+            ).fetchone()[0]
+            context['frame_number'] = count or 1
+    return context
+
+
+def _overlay_preview_variables(job_name: str, context: dict) -> dict:
+    """Template variables for an overlay preview.
+
+    When previewing a capture, date/time variables come from the capture's
+    timestamp (in the server timezone) and weather from the values stored with
+    that capture. This mirrors what baking uses and keeps the editor preview
+    aligned with the snapshot even when the browser timezone differs.
+    """
+    from ..utils import get_now, parse_iso, get_local_timezone
+    from ..helpers.template_vars import WEATHER_OVERLAY_VARS
+    from ..services.sun import sunrise_sunset
+    from ..services.weather import get_current_variables, format_current
+
+    now = get_now()
+    ref_dt = now
+    if context.get('captured_at'):
+        try:
+            ref_dt = parse_iso(context['captured_at'])
+        except Exception:
+            ref_dt = now
+
+    frame = str(context.get('frame_number') or 1)
+    variables = {
+        'job_name': job_name,
+        'frame': frame,
+        'total_frames': frame if context.get('frame_number') else '100',
+        **build_datetime_vars(ref_dt),
+    }
+    for key in (*WEATHER_OVERLAY_VARS, 'sunrise', 'sunset'):
+        variables[key] = ''
+
+    if context.get('weather'):
+        try:
+            stored = context['weather']
+            if isinstance(stored, str):
+                stored = json.loads(stored)
+            if isinstance(stored, dict):
+                if any(key in stored for key in WEATHER_OVERLAY_VARS):
+                    # Already-formatted variables (older rows).
+                    variables.update({
+                        key: str(stored[key]) for key in WEATHER_OVERLAY_VARS if key in stored
+                    })
+                else:
+                    # Raw Open-Meteo `current` payload, as written at capture time.
+                    variables.update(format_current(stored))
+        except (ValueError, TypeError):
+            pass
+
+    latitude, longitude = context.get('latitude'), context.get('longitude')
+    if latitude is not None and longitude is not None:
+        try:
+            times = sunrise_sunset(ref_dt.date(), latitude, longitude,
+                                   ref_dt.tzinfo or get_local_timezone())
+            if times:
+                variables['sunrise'] = times[0].strftime('%H:%M')
+                variables['sunset'] = times[1].strftime('%H:%M')
+        except Exception:
+            pass
+
+    # No stored conditions (e.g. preview before the first capture): fall back
+    # to the job's current weather so the preview still shows real values.
+    if (latitude is not None and longitude is not None
+            and not context.get('weather') and not variables.get('temp')):
+        try:
+            live, _ = get_current_variables(latitude, longitude)
+            variables.update({k: v for k, v in live.items() if v})
+        except Exception:
+            pass
+
+    return variables
+
+
 class TextOverlayPreviewRequest(BaseModel):
     capture_id: Optional[int] = None
     image_data: Optional[str] = None  # Base64-encoded image (from test-url/preview)
     config: dict
     job_name: str = "Sample Job"
     base_only: bool = False  # return the plain image (overlay editor's stage)
+
+
+class TextElementPreviewRequest(BaseModel):
+    element: dict
+    capture_id: Optional[int] = None
+    job_name: str = "Sample Job"
+    image_height: int = Field(..., ge=1, le=20000)
 
 
 @router.post("/text-overlay-preview")
@@ -159,22 +275,10 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
     if not request.capture_id and not request.image_data:
         raise HTTPException(status_code=400, detail="Either capture_id or image_data required")
 
+    context = _overlay_preview_context(request.capture_id)
     resolved_path = None
-    capture_weather = None
-    captured_at = None
-    latitude = longitude = None
-    if request.capture_id:
-        with get_db() as conn:
-            row = conn.execute(
-                "SELECT c.file_path, c.weather, c.captured_at, j.latitude, j.longitude "
-                "FROM captures c LEFT JOIN jobs j ON j.id = c.job_id WHERE c.id = ?",
-                (request.capture_id,)
-            ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Capture not found")
-        resolved_path = resolve_capture_path(row[0])
-        capture_weather, captured_at = row[1], row[2]
-        latitude, longitude = row[3], row[4]
+    if context['file_path']:
+        resolved_path = resolve_capture_path(context['file_path'])
         if not os.path.isfile(resolved_path):
             raise HTTPException(status_code=404, detail="Capture image file not found on disk")
 
@@ -192,52 +296,7 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
             logger.error(f"Base preview error: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="Preview generation failed")
 
-    # Build sample variables for preview — including the weather/sunrise values
-    # the real render would use, so the preview matches the output.
-    from ..utils import get_now, parse_iso, get_local_timezone
-    from ..helpers.template_vars import WEATHER_OVERLAY_VARS
-    from ..services.sun import sunrise_sunset
-    from ..services.weather import get_current_variables
-
-    now = get_now()
-    variables = {
-        'job_name': request.job_name,
-        'frame': '1',
-        'total_frames': '100',
-        **build_datetime_vars(now),
-    }
-    for key in (*WEATHER_OVERLAY_VARS, 'sunrise', 'sunset'):
-        variables[key] = ''
-
-    if capture_weather:
-        try:
-            stored = json.loads(capture_weather) if isinstance(capture_weather, str) else capture_weather
-            if isinstance(stored, dict):
-                variables.update({
-                    key: str(stored[key]) for key in WEATHER_OVERLAY_VARS if key in stored
-                })
-        except (ValueError, TypeError):
-            pass
-
-    if latitude is not None and longitude is not None:
-        try:
-            ref_dt = parse_iso(captured_at) if captured_at else now
-            times = sunrise_sunset(ref_dt.date(), latitude, longitude,
-                                   ref_dt.tzinfo or get_local_timezone())
-            if times:
-                variables['sunrise'] = times[0].strftime('%H:%M')
-                variables['sunset'] = times[1].strftime('%H:%M')
-        except Exception:
-            pass
-
-    # No stored conditions (e.g. preview before the first capture): fall back
-    # to the job's current weather so the preview still shows real values.
-    if latitude is not None and longitude is not None and not variables.get('temp'):
-        try:
-            live, _ = get_current_variables(latitude, longitude)
-            variables.update({k: v for k, v in live.items() if v})
-        except Exception:
-            pass
+    variables = _overlay_preview_variables(request.job_name, context)
 
     try:
         preview_bytes = render_preview_bytes(
@@ -250,6 +309,40 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
     except Exception as e:
         logger.error(f"Text overlay preview error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Preview generation failed: {str(e)}")
+
+
+@router.post("/text-overlay-element-preview")
+async def text_overlay_element_preview(request: TextElementPreviewRequest):
+    """Render one overlay text element as a transparent PNG.
+
+    The overlay editor displays these exact PIL-rendered pixels instead of
+    approximating text in the browser, so the WYSIWYG stage uses the same
+    font, size, padding, background and line spacing as a real capture.
+    """
+    from io import BytesIO
+    from ..services.text_overlay import render_text_element_preview
+
+    context = _overlay_preview_context(request.capture_id)
+    variables = _overlay_preview_variables(request.job_name, context)
+
+    try:
+        layer = render_text_element_preview(
+            request.element, variables, request.image_height,
+        )
+    except Exception as e:
+        logger.error(f"Text element preview error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Element preview generation failed")
+
+    if layer is None:
+        return Response(status_code=204)
+
+    buf = BytesIO()
+    layer.save(buf, format="PNG", optimize=True)
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/", response_model=List[VideoResponse])

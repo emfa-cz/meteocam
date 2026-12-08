@@ -3642,9 +3642,6 @@ async function populateVideoFormFromJob(jobId, jobName) {
     // Show latest capture preview
     const previewImage = document.getElementById('builder-preview-image');
     const previewPlaceholder = document.getElementById('builder-preview-placeholder');
-    // (Re)mount the overlay section for this job: timelapse-target jobs get
-    // the overlay widget, snapshot-target jobs a note about baked overlays.
-    initBuildOverlayForJob(job);
     if (previewImage && latestCaptures.captures && latestCaptures.captures.length > 0) {
         const cap = latestCaptures.captures[0];
         const img = document.getElementById('job-preview-img');
@@ -3658,6 +3655,10 @@ async function populateVideoFormFromJob(jobId, jobName) {
         window._overlayPreviewCaptureId = cap.id;
         window._overlayJobName = jobName;
     }
+    // (Re)mount the overlay section for this job: timelapse-target jobs get
+    // the overlay widget, snapshot-target jobs a note about baked overlays.
+    // Mounted after the capture id is known so the stage can use it right away.
+    initBuildOverlayForJob(job);
     
     const captureCount = timeRange.count;
     
@@ -3914,7 +3915,8 @@ function _overlayWmDefaults() {
 function _overlayState(prefix) {
     if (!_overlayStates[prefix]) {
         _overlayStates[prefix] = {
-            texts: [], watermark: _overlayWmDefaults(), baseUrl: null, onChange: null,
+            texts: [], watermark: _overlayWmDefaults(), baseUrl: null,
+            captureId: null, onChange: null,
         };
     }
     return _overlayStates[prefix];
@@ -3957,52 +3959,6 @@ function _normalizeOverlayConfig(config) {
         }));
     }
     return { texts, watermark: { ..._overlayWmDefaults(), ...(config.watermark || {}) } };
-}
-
-function _overlayFontFamily(fontName) {
-    const map = {
-        'DejaVu Sans': 'Verdana, sans-serif',
-        'DejaVu Sans Mono': 'Consolas, monospace',
-        'DejaVu Serif': 'Georgia, serif',
-        'Liberation Sans': 'Arial, sans-serif',
-        'Liberation Mono': 'Consolas, monospace',
-        'Liberation Serif': 'Times New Roman, serif',
-    };
-    return map[fontName] || 'sans-serif';
-}
-
-function _overlayRgba(hex, opacity) {
-    const value = String(hex || '#FFFFFF').replace('#', '');
-    if (value.length !== 6) return `rgba(255,255,255,${opacity})`;
-    const r = parseInt(value.slice(0, 2), 16);
-    const g = parseInt(value.slice(2, 4), 16);
-    const b = parseInt(value.slice(4, 6), 16);
-    return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, opacity))})`;
-}
-
-/** Sample values so the WYSIWYG shows realistic proportions for {variables}. */
-function _overlaySampleVars(jobName) {
-    const now = new Date();
-    const p = n => String(n).padStart(2, '0');
-    return {
-        job_name: jobName || 'Sample Job', frame: '1', total_frames: '100',
-        timestamp: `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`,
-        date: `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`,
-        time: `${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`,
-        datetime: `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`,
-        year: String(now.getFullYear()), month: p(now.getMonth() + 1), day: p(now.getDate()),
-        hour: p(now.getHours()), minute: p(now.getMinutes()), second: p(now.getSeconds()),
-        full_month: now.toLocaleString('en', { month: 'long' }),
-        sunrise: '06:20', sunset: '19:45',
-        temp: '12.3°C', humidity: '78%', wind: '15 km/h',
-        pressure: '1013 hPa', conditions: 'Partly cloudy',
-    };
-}
-
-function _overlayResolveSample(text, jobName) {
-    const vars = _overlaySampleVars(jobName);
-    return String(text || '').replace(/\{([a-z_]+)\}/gi,
-        (match, name) => (vars[name] !== undefined ? vars[name] : match));
 }
 
 /** The job name shown in the WYSIWYG for {job_name} — the real job when the
@@ -4237,19 +4193,130 @@ function _overlayRenderCards(prefix) {
     });
 }
 
+// Server-rendered text previews, keyed by the element object. The editor
+// displays PIL-rendered PNGs (the same pixels a capture gets) instead of
+// trying to reproduce the backend font with CSS.
+const _overlayTextPreviewCache = new WeakMap();
+
+/** Natural pixel size of the stage background (the capture), plus the CSS
+ * scale that maps it onto the stage. Falls back to the placeholder box when
+ * no image is loaded yet. */
+function _overlayStageSize(prefix) {
+    const stage = document.getElementById(`${prefix}-overlay-stage`);
+    const base = document.getElementById(`${prefix}-overlay-base`);
+    if (!stage || !stage.clientWidth) return null;
+    const naturalW = (base && base.naturalWidth) || 0;
+    const naturalH = (base && base.naturalHeight) || 0;
+    const width = naturalW || stage.clientWidth;
+    const height = naturalH || stage.clientHeight;
+    if (!width || !height) return null;
+    return { width, height, scale: stage.clientWidth / width };
+}
+
+function _overlayCleanTextEl(el) {
+    return {
+        text: el.text,
+        font: el.font,
+        font_size: el.font_size,
+        bold: !!el.bold,
+        color: el.color,
+        color_opacity: el.color_opacity,
+        background: !!el.background,
+        background_color: el.background_color,
+        background_opacity: el.background_opacity,
+    };
+}
+
+function _overlaySetPreviewImage(prefix, item, url) {
+    item.onload = () => {
+        item.style.visibility = 'visible';
+        _overlayPositionStage(prefix);
+    };
+    item.onerror = () => { item.style.visibility = 'hidden'; };
+    item.src = url;
+}
+
+/** Fetch (or reuse) the backend-rendered PNG for one text element. */
+function _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight) {
+    const st = _overlayState(prefix);
+    const height = Math.max(1, Math.round(imageHeight));
+    const key = JSON.stringify({
+        ..._overlayCleanTextEl(el),
+        capture_id: st.captureId || null,
+        job_name: jobName,
+        image_height: height,
+    });
+
+    let entry = _overlayTextPreviewCache.get(el);
+    if (!entry) {
+        entry = {};
+        _overlayTextPreviewCache.set(el, entry);
+    }
+
+    if (entry.key === key && entry.url) {
+        _overlaySetPreviewImage(prefix, item, entry.url);
+        return;
+    }
+
+    // Keep showing the previous render while the new one is generated.
+    if (entry.url) _overlaySetPreviewImage(prefix, item, entry.url);
+    const token = (entry.token || 0) + 1;
+    entry.token = token;
+
+    fetch(`${API_BASE}/videos/text-overlay-element-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            element: _overlayCleanTextEl(el),
+            capture_id: st.captureId || null,
+            job_name: jobName,
+            image_height: height,
+        }),
+    }).then(async (res) => {
+        if (res.status === 401) {
+            handleSessionExpired();
+            throw new Error('Session expired');
+        }
+        if (res.status === 204) return null;
+        if (!res.ok) throw new Error(`Preview failed: ${res.status}`);
+        return res.blob();
+    }).then((blob) => {
+        if (entry.token !== token) return;
+        if (!blob) {
+            item.style.visibility = 'hidden';
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        const oldUrl = entry.url;
+        entry.key = key;
+        entry.url = url;
+        _overlaySetPreviewImage(prefix, item, url);
+        if (oldUrl) setTimeout(() => URL.revokeObjectURL(oldUrl), 1000);
+    }).catch((err) => {
+        if (entry.token !== token) return;
+        console.error('Overlay text preview failed:', err);
+        if (!entry.url) item.style.visibility = 'hidden';
+    });
+}
+
 function _overlayRenderStage(prefix) {
     const st = _overlayState(prefix);
     const layer = document.getElementById(`${prefix}-overlay-layer`);
     if (!layer) return;
 
+    const size = _overlayStageSize(prefix);
+    const imageHeight = size ? size.height : 0;
+    const jobName = _overlaySampleJobName(prefix);
+
     let html = '';
-    const sampleName = _overlaySampleJobName(prefix);
     st.texts.forEach((el, i) => {
-        const bg = el.background
-            ? `background:${_overlayRgba(el.background_color, el.background_opacity ?? 0.5)}; border-radius:4px;`
-            : '';
-        const sample = escapeHtml(_overlayResolveSample(el.text, sampleName)) || '<span style="opacity:0.45;">(empty)</span>';
-        html += `<div data-ov-item="text" data-ov-index="${i}" title="Drag to move" style="position:absolute; left:0; top:0; cursor:move; user-select:none; white-space:pre; padding:1px 4px; font-family:${_overlayFontFamily(el.font)}; color:${_overlayRgba(el.color, el.color_opacity ?? 1)}; ${bg}">${sample}</div>`;
+        const baseStyle = 'position:absolute; left:0; top:0; cursor:move; user-select:none;';
+        if (!String(el.text || '').trim()) {
+            // Empty elements still need a draggable hit area in the editor.
+            html += `<div data-ov-item="text" data-ov-index="${i}" data-ov-placeholder="1" title="Drag to move" style="${baseStyle} white-space:pre; font-family:sans-serif; color:rgba(255,255,255,0.6); border:1px dashed rgba(255,255,255,0.5); padding:2px 4px;">Text</div>`;
+        } else {
+            html += `<img data-ov-item="text" data-ov-index="${i}" alt="" draggable="false" title="Drag to move" style="${baseStyle} display:block; max-width:none; height:auto; visibility:hidden;">`;
+        }
     });
     const wm = st.watermark || {};
     if (wm.enabled) {
@@ -4260,6 +4327,14 @@ function _overlayRenderStage(prefix) {
             style="position:absolute; left:0; top:0; width:${wm.size || 8}%; opacity:${wm.opacity ?? 0.7}; cursor:move; user-select:none;">`;
     }
     layer.innerHTML = html;
+
+    layer.querySelectorAll('[data-ov-item="wm"]').forEach(img => {
+        img.addEventListener('load', () => _overlayPositionStage(prefix));
+    });
+    layer.querySelectorAll('img[data-ov-item="text"]').forEach(item => {
+        const el = st.texts[parseInt(item.dataset.ovIndex, 10)];
+        if (el && imageHeight) _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight);
+    });
     _overlayPositionStage(prefix);
 }
 
@@ -4267,38 +4342,46 @@ function _overlayPositionStage(prefix) {
     const stage = document.getElementById(`${prefix}-overlay-stage`);
     const layer = document.getElementById(`${prefix}-overlay-layer`);
     if (!stage || !layer) return;
-    const width = stage.clientWidth;
-    const height = stage.clientHeight;
-    if (!width || !height) return;
+    const size = _overlayStageSize(prefix);
+    if (!size) return;
+
+    // Lay the overlay out at the capture's native pixel size, then scale the
+    // whole layer down with the image. Font sizes therefore use the backend's
+    // integer pixel size and tiny 1% previews never hit browser font limits.
+    layer.style.width = size.width + 'px';
+    layer.style.height = size.height + 'px';
+    layer.style.transformOrigin = '0 0';
+    layer.style.transform = `scale(${size.scale})`;
 
     const st = _overlayState(prefix);
     layer.querySelectorAll('[data-ov-item]').forEach(item => {
         const kind = item.dataset.ovItem;
         const el = kind === 'wm' ? st.watermark : st.texts[parseInt(item.dataset.ovIndex, 10)];
         if (!el) return;
-        if (kind === 'text') {
-            // Match the server renderer exactly: percent of image height, no
-            // rounding up (decimals allowed), plus its background padding and
-            // corner radius rules
-            const fs = Math.max(1, height * (el.font_size || 5) / 100);
-            item.style.fontSize = fs.toFixed(2) + 'px';
-            const pad = Math.max(2, Math.floor(fs * 0.2));
-            item.style.padding = `${pad}px`;
-            item.style.borderRadius = Math.max(1, Math.floor(fs * 0.15)) + 'px';
+        if (kind === 'text' && item.dataset.ovPlaceholder === '1') {
+            const fs = Math.max(1, Math.round(size.height * (el.font_size || 5) / 100));
+            item.style.fontSize = fs + 'px';
         }
         const geo = _overlayGeometry(el);
-        const boxW = item.offsetWidth;
-        const boxH = item.offsetHeight;
-        let px = width * geo.x / 100;
+        // Backend text layers are one pixel larger than the nominal box (PIL
+        // rectangles include the end pixel); positioning uses the nominal size,
+        // exactly like _draw_text_element does.
+        const nominal = kind === 'text' && item.dataset.ovPlaceholder !== '1';
+        const boxW = Math.max(1, item.offsetWidth - (nominal ? 1 : 0));
+        const boxH = Math.max(1, item.offsetHeight - (nominal ? 1 : 0));
+        if (!item.offsetWidth || !item.offsetHeight) return;
+        let px = size.width * geo.x / 100;
         if (geo.h === 'center') px -= boxW / 2; else if (geo.h === 'right') px -= boxW;
-        let py = height * geo.y / 100;
+        let py = size.height * geo.y / 100;
         if (geo.v === 'middle') py -= boxH / 2; else if (geo.v === 'bottom') py -= boxH;
-        px = Math.max(0, Math.min(px, width - boxW));
-        py = Math.max(0, Math.min(py, height - boxH));
+        px = Math.max(0, Math.min(px, size.width - boxW));
+        py = Math.max(0, Math.min(py, size.height - boxH));
+        px = Math.round(px);
+        py = Math.round(py);
         item.style.left = px + 'px';
         item.style.top = py + 'px';
-        item._ovLeftPct = px / width * 100;
-        item._ovTopPct = py / height * 100;
+        item._ovLeftPct = px / size.width * 100;
+        item._ovTopPct = py / size.height * 100;
     });
 }
 
@@ -4312,9 +4395,10 @@ function _overlayUpdateWmPreview(prefix) {
     img.title = st.watermark.image ? 'Custom watermark' : 'Built-in logo';
 }
 
-function _overlaySetBase(prefix, url) {
+function _overlaySetBase(prefix, url, opts = {}) {
     const st = _overlayState(prefix);
     st.baseUrl = url || null;
+    st.captureId = opts.captureId ?? null;
     const img = document.getElementById(`${prefix}-overlay-base`);
     const placeholder = document.getElementById(`${prefix}-overlay-placeholder`);
     if (!img) return;
@@ -4322,7 +4406,9 @@ function _overlaySetBase(prefix, url) {
         img.onload = () => {
             img.style.display = 'block';
             if (placeholder) placeholder.style.display = 'none';
-            _overlayPositionStage(prefix);
+            // Re-render (not just reposition): the element previews need the
+            // capture's native height for their font-size calculation.
+            _overlayRenderStage(prefix);
         };
         img.onerror = () => {
             img.style.display = 'none';
@@ -4334,11 +4420,12 @@ function _overlaySetBase(prefix, url) {
         img.src = url;
         img.style.display = 'block';
         if (placeholder) placeholder.style.display = 'none';
-        setTimeout(() => _overlayPositionStage(prefix), 80);
+        _overlayRenderStage(prefix);
     } else {
         img.removeAttribute('src');
         img.style.display = 'none';
         if (placeholder) placeholder.style.display = 'flex';
+        _overlayRenderStage(prefix);
     }
 }
 
@@ -4349,6 +4436,11 @@ function _overlayMountDrag(prefix) {
     const stage = document.getElementById(`${prefix}-overlay-stage`);
     if (!layer || !stage || layer._ovDragMounted) return;
     layer._ovDragMounted = true;
+
+    if (window.ResizeObserver && !stage._ovResizeObserver) {
+        stage._ovResizeObserver = new ResizeObserver(() => _overlayPositionStage(prefix));
+        stage._ovResizeObserver.observe(stage);
+    }
 
     layer.addEventListener('pointerdown', (e) => {
         const item = e.target.closest('[data-ov-item]');
@@ -4550,7 +4642,9 @@ function initBuildOverlay() {
         label: 'Add Text Overlay',
     });
     if (window._overlayPreviewCaptureId) {
-        _overlaySetBase('build', `${API_BASE}/captures/${window._overlayPreviewCaptureId}/image`);
+        _overlaySetBase('build', `${API_BASE}/captures/${window._overlayPreviewCaptureId}/image`, {
+            captureId: window._overlayPreviewCaptureId,
+        });
     }
 }
 
@@ -4613,7 +4707,10 @@ async function loadOverlayPreviewImage(prefix, job) {
     try {
         const capsData = await apiRequest('/captures/', { query: { job_id: job.id, page_size: 1, sort_order: 'desc' } });
         if (capsData.captures && capsData.captures.length > 0) {
-            _overlaySetBase(prefix, `${API_BASE}/captures/${capsData.captures[0].id}/image`);
+            const cap = capsData.captures[0];
+            _overlaySetBase(prefix, `${API_BASE}/captures/${cap.id}/image`, {
+                captureId: cap.id,
+            });
         } else {
             showOverlayPreviewPlaceholder(prefix, 'No captures yet', job.url);
         }
@@ -4665,7 +4762,7 @@ async function fetchOverlayPreviewFromUrl(prefix) {
     try {
         const result = await apiRequest('/jobs/test-url', { method: 'POST', body: { url } });
         if (result.success && result.image_data) {
-            _overlaySetBase(prefix, result.image_data);
+            _overlaySetBase(prefix, result.image_data, { captureId: null });
         } else {
             showOverlayPreviewPlaceholder(prefix, 'Could not fetch preview', url);
         }

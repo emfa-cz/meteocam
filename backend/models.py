@@ -313,7 +313,7 @@ class TextOverlayConfig(BaseModel):
     enabled: bool = False
     text: str = ""
     font: str = "DejaVu Sans"
-    font_size: int = Field(default=5, ge=1, le=20, description="Font size as percentage of image height")
+    font_size: float = Field(default=5, ge=0.1, le=20, description="Font size as percentage of image height (decimals allowed)")
     bold: bool = False
     color: str = Field(default="#FFFFFF", pattern=r"^#[0-9a-fA-F]{6}$")
     color_opacity: float = Field(default=1.0, ge=0.0, le=1.0)

@@ -270,3 +270,140 @@ def test_custom_watermark_loading(tmp_path, monkeypatch):
     assert text_overlay._load_custom_watermark('..\\evil.png') is None
     assert text_overlay._load_custom_watermark('') is None
     text_overlay._custom_watermark_cache.clear()
+
+
+# ─── WYSIWYG element previews (overlay editor) ───
+
+def test_element_preview_empty_text_returns_none():
+    assert text_overlay.render_text_element_preview({'text': '   '}, {}, 200) is None
+    assert text_overlay.render_text_element_preview({}, {}, 200) is None
+
+
+def test_element_preview_layer_size_follows_the_nominal_box():
+    from PIL import ImageDraw
+
+    font_px = text_overlay._font_size_px(1440, 2)
+    font = text_overlay._load_font('DejaVu Sans', font_px, False)
+    measure = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
+    tw, th, _, _ = text_overlay._get_text_bbox(measure, 'abc def', font)
+    pad = max(int(font_px * 0.2), 2)
+
+    layer = text_overlay.render_text_element_preview(
+        {'text': 'abc def', 'font_size': 2}, {}, 1440)
+
+    # One pixel larger than the nominal box: PIL rectangles include their end
+    # coordinate, which is what the historical bake drew.
+    assert layer is not None
+    assert layer.size == (tw + 2 * pad + 1, th + 2 * pad + 1)
+
+
+def test_element_preview_pastes_identically_to_the_bake():
+    """The editor positions the preview layer exactly like the renderer does:
+    pasting it at _box_position must reproduce apply_overlay's pixels."""
+    img = Image.new('RGB', (320, 240), (30, 60, 100))
+    element = {
+        'text': 'hello {job_name}', 'font_size': 6, 'background': True,
+        'background_color': '#00FF00', 'background_opacity': 1.0,
+        'color': '#FF0000',
+        'x': 2, 'y': 98, 'h_align': 'left', 'v_align': 'bottom',
+    }
+    layer = text_overlay.render_text_element_preview(element, {'job_name': 'job'}, img.height)
+    assert layer is not None
+
+    baked = text_overlay.apply_overlay(
+        img.copy(), {'enabled': True, 'texts': [element]}, {'job_name': 'job'})
+
+    x, y = text_overlay._box_position(2, 98, 'left', 'bottom', img.size,
+                                      (layer.width - 1, layer.height - 1))
+    overlay = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    overlay.paste(layer, (x, y))
+    rebuilt = Image.alpha_composite(img.convert('RGBA'), overlay)
+
+    assert rebuilt.tobytes() == baked.convert('RGBA').tobytes()
+
+
+# ─── Overlay preview context (the editor's sample variables) ───
+
+def test_overlay_preview_context_without_capture():
+    from backend.routers.videos import _overlay_preview_context
+
+    assert _overlay_preview_context(None) == {
+        'file_path': None, 'weather': None, 'captured_at': None,
+        'latitude': None, 'longitude': None, 'frame_number': None,
+    }
+
+
+def test_overlay_preview_variables_follow_the_capture(isolated_db, monkeypatch):
+    from backend.database import get_db
+    from backend.routers import videos as videos_router
+    from backend.services import weather
+
+    from conftest import insert_job
+
+    monkeypatch.setenv('TZ', 'UTC')
+
+    with get_db() as conn:
+        job_id = insert_job(conn)
+        conn.execute(
+            "UPDATE jobs SET latitude = 50.0, longitude = 14.0 WHERE id = ?",
+            (job_id,),
+        )
+        conn.execute(
+            "INSERT INTO captures (job_id, file_path, file_size, captured_at, weather) "
+            "VALUES (?, 'a.jpg', 1, '2026-05-01T10:20:30+00:00', ?)",
+            (job_id, json.dumps({
+                # Raw Open-Meteo `current` payload, as the capture service stores it
+                'temperature_2m': 9.9, 'relative_humidity_2m': 81,
+                'wind_speed_10m': 15.4, 'surface_pressure': 1013.2, 'weather_code': 2,
+            })),
+        )
+        conn.execute(
+            "INSERT INTO captures (job_id, file_path, file_size, captured_at) "
+            "VALUES (?, 'b.jpg', 1, '2026-05-01T10:25:30+00:00')",
+            (job_id,),
+        )
+        conn.commit()
+        second_id = conn.execute(
+            "SELECT id FROM captures WHERE file_path = 'b.jpg'"
+        ).fetchone()['id']
+        first_id = conn.execute(
+            "SELECT id FROM captures WHERE file_path = 'a.jpg'"
+        ).fetchone()['id']
+
+    # The live-weather fallback must not run in tests; block the network path.
+    def _no_network(*args, **kwargs):
+        raise AssertionError('live weather must not be fetched')
+
+    monkeypatch.setattr(weather, 'get_current_variables', _no_network)
+
+    # First capture: stored weather is used and the frame number counts it.
+    ctx = videos_router._overlay_preview_context(first_id)
+    assert ctx['frame_number'] == 1
+    variables = videos_router._overlay_preview_variables('job x', ctx)
+    assert variables['job_name'] == 'job x'
+    assert variables['date'] == '2026-05-01'
+    assert variables['time'] == '10:20:30'
+    assert variables['frame'] == '1'
+    assert variables['temp'] == '9.9°C'
+    assert variables['humidity'] == '81%'
+    assert variables['wind'] == '15 km/h'
+    assert variables['pressure'] == '1013 hPa'
+    assert variables['conditions'] == 'Partly cloudy'
+    assert variables['sunrise'] and variables['sunset']
+
+    # Second capture: date/time come from *its* timestamp, no stored weather.
+    ctx = videos_router._overlay_preview_context(second_id)
+    assert ctx['frame_number'] == 2
+    variables = videos_router._overlay_preview_variables('job x', ctx)
+    assert variables['time'] == '10:25:30'
+    assert variables['frame'] == '2'
+    assert variables['total_frames'] == '2'
+    assert variables['temp'] == ''
+
+    # Unknown capture ids report not-found instead of fabricating a preview.
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        videos_router._overlay_preview_context(10 ** 9)
+    assert exc.value.status_code == 404

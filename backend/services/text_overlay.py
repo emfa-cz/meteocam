@@ -21,8 +21,13 @@ from .sun import sunrise_sunset
 
 logger = logging.getLogger(__name__)
 
-# Font search paths inside the Docker container
+# Font search paths inside the Docker container and local dev.
+# The bundled fonts directory (copied from the same TTFs used in the container)
+# is checked FIRST so local dev and Docker always use identical glyphs.
+import os
+_BUNDLED_FONTS = os.path.join(os.path.dirname(__file__), '..', '..', 'frontend', 'static', 'fonts')
 FONT_DIRS = [
+    os.path.normpath(_BUNDLED_FONTS),
     "/usr/share/fonts/truetype/dejavu",
     "/usr/share/fonts/truetype/liberation",
     "/usr/share/fonts/truetype",
@@ -382,14 +387,24 @@ def _font_size_px(image_height: int, font_size_pct: float) -> int:
     return max(1, round(image_height * font_size_pct / 100.0))
 
 
-def _draw_text_element(image: Image.Image, element: Dict[str, Any],
-                       variables: Optional[Dict[str, str]]) -> Image.Image:
-    """Draw one text element (single line box, free position) onto an image."""
+def render_text_element_preview(
+    element: Dict[str, Any],
+    variables: Optional[Dict[str, str]],
+    image_height: int,
+) -> Optional[Image.Image]:
+    """Render one text element on a transparent RGBA layer.
+
+    The layer contains exactly the element's background box and text, drawn by
+    the same code that burns overlays into captures. The WYSIWYG editor fetches
+    this layer as a PNG and only has to position/scale it, so browser font
+    substitution and CSS line metrics can never make the preview diverge from
+    the rendered output. Returns None for an empty text element.
+    """
     text = str(element.get('text') or '')
     if variables:
         text = resolve_template(text, variables)
     if not text.strip():
-        return image
+        return None
 
     font_name = element.get('font', 'DejaVu Sans')
     try:
@@ -403,44 +418,63 @@ def _draw_text_element(image: Image.Image, element: Dict[str, Any],
     bg_color = element.get('background_color', '#000000')
     bg_opacity = element.get('background_opacity', 0.5)
 
-    # Convert percentage to pixels based on image height
-    font_size_px = _font_size_px(image.height, font_size_pct)
-
+    # Convert percentage to pixels based on the target image height, exactly
+    # like the real renderer does.
+    font_size_px = _font_size_px(int(image_height), font_size_pct)
     font = _load_font(font_name, font_size_px, bold)
-    color_rgba = _hex_to_rgba(color, color_opacity)
+
+    # Measure with a throwaway draw context; only the font matters.
+    measure = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
+    text_w, text_h, _, _ = _get_text_bbox(measure, text, font)
+    bg_pad = max(int(font_size_px * 0.2), 2)
+    box_w = max(1, int(round(text_w)) + bg_pad * 2)
+    box_h = max(1, int(round(text_h)) + bg_pad * 2)
+
+    # PIL's rounded_rectangle includes the end coordinate, so the historical
+    # bake ([x, y, x + box_w, y + box_h]) covered box_w + 1 pixels. The layer
+    # reproduces exactly that: a one-pixel-larger canvas pasted at the same
+    # top-left, which keeps burned captures byte-identical.
+    layer = Image.new('RGBA', (box_w + 1, box_h + 1), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+
+    if bg_enabled:
+        draw.rounded_rectangle(
+            [0, 0, box_w, box_h],
+            radius=int(font_size_px * 0.15),
+            fill=_hex_to_rgba(bg_color, bg_opacity),
+        )
+
+    # Draw text centered in the background box using anchor, matching
+    # _draw_text_element's historical placement.
+    draw.multiline_text(
+        (box_w / 2, box_h / 2), text, font=font,
+        fill=_hex_to_rgba(color, color_opacity), anchor='mm',
+    )
+    return layer
+
+
+def _draw_text_element(image: Image.Image, element: Dict[str, Any],
+                       variables: Optional[Dict[str, str]]) -> Image.Image:
+    """Draw one text element (single line box, free position) onto an image."""
+    layer = render_text_element_preview(element, variables, image.height)
+    if layer is None:
+        return image
 
     # Work on RGBA copy for transparency support
     if image.mode != 'RGBA':
         image = image.convert('RGBA')
 
-    # Create overlay layer for semi-transparent background
-    overlay = Image.new('RGBA', image.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-
-    text_w, text_h, _, _ = _get_text_bbox(draw, text, font)
-    bg_pad = max(int(font_size_px * 0.2), 2)
-    box_w = text_w + bg_pad * 2
-    box_h = text_h + bg_pad * 2
-
+    # Positioning uses the nominal box size; the layer carries one extra pixel
+    # for the inclusive end coordinate (see render_text_element_preview).
+    box_size = (layer.width - 1, layer.height - 1)
     x_pct, y_pct, h_align, v_align = _element_geometry(element)
-    x, y = _box_position(x_pct, y_pct, h_align, v_align, image.size, (box_w, box_h))
+    x, y = _box_position(x_pct, y_pct, h_align, v_align, image.size, box_size)
 
-    if bg_enabled:
-        bg_rgba = _hex_to_rgba(bg_color, bg_opacity)
-        draw.rounded_rectangle(
-            [x, y, x + box_w, y + box_h],
-            radius=int(font_size_px * 0.15),
-            fill=bg_rgba,
-        )
-
-    # Draw text centered in the background box using anchor
-    center_x = x + box_w / 2
-    center_y = y + box_h / 2
-    draw.multiline_text(
-        (center_x, center_y), text, font=font, fill=color_rgba, anchor='mm',
-    )
-
-    # Composite overlay onto image
+    # Copy the layer's raw RGBA onto a fully transparent overlay. (A masked
+    # paste would multiply alpha by itself; alpha_composite below is what
+    # blends the overlay with the photo.)
+    overlay = Image.new('RGBA', image.size, (0, 0, 0, 0))
+    overlay.paste(layer, (x, y))
     return Image.alpha_composite(image, overlay)
 
 
