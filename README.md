@@ -264,7 +264,7 @@ services:
 |----------|---------|-------------|
 | `PUID` | `0` | User ID the app runs as. Set to match your host user for sane file ownership. |
 | `PGID` | `0` | Group ID, same idea as `PUID`. |
-| `TZ` | `Etc/UTC` | Timezone for scheduling and timestamps. Use a valid tz identifier, e.g. `Europe/Prague`. Strongly recommended. |
+| `TZ` | *(host timezone)* | Timezone for scheduling and timestamps. Use a valid tz identifier, e.g. `Europe/Prague`. When unset the host's local timezone is used; the Docker image defaults to `Etc/UTC`. Strongly recommended. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
 | `FFMPEG_TIMEOUT` | `10` | Timeout in seconds for a single ffmpeg frame capture. |
 | `VIDEO_BUILD_STALL_TIMEOUT` | `120` | Kill a video build if ffmpeg produces no output for this many seconds (detects a hung build, not total build duration). |
@@ -996,6 +996,17 @@ push a `v*.*.*` tag; a push to `dev` triggers the development build.
 ---
 
 ## Troubleshooting
+
+**Overlays (or schedules) are off by an hour / show the wrong timezone**
+
+The text overlay is rendered on the server in the app's timezone, while the
+timestamps shown in the gallery are converted by your browser. If they differ
+by a fixed offset, the app's timezone doesn't match yours. Set `TZ` to your
+zone (e.g. `TZ=Europe/Prague`) and recreate the container
+(`docker compose up -d --force-recreate`). Check the container's value with
+`docker compose exec meteocam printenv TZ`; the image defaults to `Etc/UTC`.
+When `TZ` is unset (typical when running from source), the host's local
+timezone is used automatically.
 
 **I can't sign in / I don't know the password**
 

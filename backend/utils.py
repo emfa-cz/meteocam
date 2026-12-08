@@ -1,25 +1,70 @@
 """
 Utility functions for timezone-aware datetime handling
 """
-from datetime import datetime
+from datetime import datetime, tzinfo
+from pathlib import Path
 from zoneinfo import ZoneInfo
+import logging
 import os
 
+logger = logging.getLogger(__name__)
 
-def get_local_timezone() -> ZoneInfo:
-    """
-    Get the configured local timezone from TZ environment variable.
-    Falls back to UTC if TZ is not set.
-    
-    Returns:
-        ZoneInfo: The configured timezone
-    """
-    tz_str = os.getenv('TZ', 'UTC')
+# Resolved zones are cached per TZ value so get_local_timezone() stays cheap on
+# the hot paths (scheduling, capture, overlay rendering).
+_tz_cache: dict = {}
+
+
+def _system_local_timezone() -> tzinfo:
+    """Best-effort resolution of the host's local timezone.
+
+    Used when TZ is unset: a named zone (DST-aware) is preferred, resolved from
+    the /etc/localtime symlink; otherwise the OS's current offset is used."""
     try:
-        return ZoneInfo(tz_str)
+        localtime = Path("/etc/localtime")
+        if localtime.is_symlink():
+            target = os.path.realpath(str(localtime))
+            if "zoneinfo/" in target:
+                return ZoneInfo(target.split("zoneinfo/", 1)[1])
     except Exception:
-        # Fallback to UTC if invalid timezone
-        return ZoneInfo('UTC')
+        pass
+    try:
+        local = datetime.now().astimezone().tzinfo
+        if local is not None:
+            return local
+    except Exception:
+        pass
+    return ZoneInfo("UTC")
+
+
+def get_local_timezone() -> tzinfo:
+    """The timezone used for all local-time operations.
+
+    Honours the TZ environment variable. When TZ is unset (common when running
+    from source) it falls back to the host's local timezone rather than UTC, so
+    overlays and scheduling match the machine's clock. The Docker image sets
+    TZ=Etc/UTC, so containerised deployments keep the documented default.
+
+    Returns:
+        tzinfo: The configured (or system) timezone
+    """
+    tz_str = (os.getenv('TZ') or '').strip()
+    key = tz_str or '__system__'
+    cached = _tz_cache.get(key)
+    if cached is not None:
+        return cached
+
+    if tz_str:
+        try:
+            tz = ZoneInfo(tz_str)
+        except Exception:
+            logger.warning(f"Invalid TZ '{tz_str}'; using the system timezone")
+            tz = _system_local_timezone()
+    else:
+        tz = _system_local_timezone()
+        logger.info(f"TZ not set; using the system timezone {tz}")
+
+    _tz_cache[key] = tz
+    return tz
 
 
 def get_now() -> datetime:
