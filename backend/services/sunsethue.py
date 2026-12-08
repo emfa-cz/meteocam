@@ -29,8 +29,11 @@ logger = logging.getLogger(__name__)
 API_BASE = "https://api.sunsethue.com/event"
 SETTINGS_KEY = "sunsethue_api_key"
 
-CACHE_TTL = 3600        # forecasts update a few times a day; 1h is plenty fresh
-FAILURE_TTL = 300       # remember a failure briefly to avoid hammering the API
+# Sunsethue refreshes its model ~4x/day and explicitly allows caching a
+# forecast per grid cell for six hours, so a successful lookup is kept that
+# long (and a failure for five minutes to avoid hammering the API).
+CACHE_TTL = 6 * 3600
+FAILURE_TTL = 300
 
 # The provider's forecast horizon: today plus the next two days.
 FORECAST_HORIZON_DAYS = 2
