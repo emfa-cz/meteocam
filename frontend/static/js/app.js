@@ -44,6 +44,12 @@ const TEMPLATE_VARS = [
     { name: 'wind',         ctx: 'overlay' },
     { name: 'pressure',     ctx: 'overlay' },
     { name: 'conditions',   ctx: 'overlay' },
+    { name: 'sunrise_quality',      ctx: 'overlay' },
+    { name: 'sunrise_quality_text', ctx: 'overlay' },
+    { name: 'sunrise_cloud_cover',  ctx: 'overlay' },
+    { name: 'sunset_quality',       ctx: 'overlay' },
+    { name: 'sunset_quality_text',  ctx: 'overlay' },
+    { name: 'sunset_cloud_cover',   ctx: 'overlay' },
 ];
 const NAMING_PATTERN_VARS = TEMPLATE_VARS.filter(v => v.ctx !== 'overlay').map(v => v.name);
 const TEXT_OVERLAY_VARS   = TEMPLATE_VARS.filter(v => v.ctx !== 'naming').map(v => v.name);
@@ -1656,7 +1662,7 @@ function renderJobWeatherSection(job) {
         <div class="form-section">
             <div class="form-section-title">Weather &amp; Alerts</div>
             <p class="settings-description" style="margin-bottom:0.75rem;">
-                Location for weather overlay variables ({temp} {wind} {conditions} …) and {sunrise}/{sunset}. Data comes from Open-Meteo and needs no account.
+                Location for weather overlay variables ({temp} {wind} {conditions} …) and {sunrise}/{sunset}. Data comes from Open-Meteo and needs no account. Add a Sunsethue API key in Settings to also use {sunset_quality}, {sunrise_quality} and related forecast variables.
             </p>
             <div class="form-row">
                 <div class="form-group flex-1">
@@ -6894,6 +6900,8 @@ async function loadSettings() {
     loadWebhookSettings();
     // Load ntfy notification settings
     loadNtfySettings();
+    // Load Sunsethue forecast settings
+    loadSunsethueSettings();
     // Storage guard + backup/restore
     loadStorageGuard();
     loadUsers();
@@ -7238,10 +7246,79 @@ async function testNtfy() {
     }
 }
 
+// Sunsethue Forecasts Settings Functions
+let sunsethueDirty = false;
+let sunsethueSnapshot = null;
+
+function getSunsethueCurrentValues() {
+    return {
+        api_key: document.getElementById('sunsethue-api-key').value.trim(),
+    };
+}
+
+function markSunsethueDirty() {
+    if (sunsethueSnapshot) {
+        const cur = getSunsethueCurrentValues();
+        sunsethueDirty = cur.api_key !== sunsethueSnapshot.api_key;
+    } else {
+        sunsethueDirty = true;
+    }
+    const btn = document.getElementById('sunsethue-save-btn');
+    if (btn) btn.disabled = !sunsethueDirty;
+}
+
+async function loadSunsethueSettings() {
+    try {
+        const data = await apiRequest('/settings/sunsethue');
+        document.getElementById('sunsethue-api-key').value = data.api_key || '';
+        sunsethueSnapshot = getSunsethueCurrentValues();
+        sunsethueDirty = false;
+        const btn = document.getElementById('sunsethue-save-btn');
+        if (btn) btn.disabled = true;
+    } catch (error) {
+        console.error('Failed to load Sunsethue settings:', error);
+    }
+}
+
+async function saveSunsethueSettings() {
+    const values = getSunsethueCurrentValues();
+    try {
+        await apiRequest('/settings/sunsethue', {
+            method: 'PUT',
+            body: { api_key: values.api_key },
+        });
+        sunsethueSnapshot = getSunsethueCurrentValues();
+        sunsethueDirty = false;
+        const btn = document.getElementById('sunsethue-save-btn');
+        if (btn) btn.disabled = true;
+        showNotification('Sunsethue settings saved', 'success');
+    } catch (error) {
+        console.error('Failed to save Sunsethue settings:', error);
+        showNotification('Failed to save Sunsethue settings', 'error');
+    }
+}
+
+async function testSunsethue() {
+    const values = getSunsethueCurrentValues();
+    if (!values.api_key) {
+        showNotification('Enter a Sunsethue API key first', 'error');
+        return;
+    }
+    try {
+        const data = await apiRequest('/settings/sunsethue/test', {
+            method: 'POST',
+            body: { api_key: values.api_key },
+        });
+        showNotification(data.message, data.success ? 'success' : 'error');
+    } catch (error) {
+        console.error('Sunsethue test failed:', error);
+        showNotification('Sunsethue test failed', 'error');
+    }
+}
+
 // =============================================================================
 // Storage guard & backup/restore (Settings page)
 // =============================================================================
-
 let storageGuardSnapshot = null;
 
 function markStorageGuardDirty() {

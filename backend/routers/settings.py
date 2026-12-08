@@ -347,6 +347,43 @@ async def test_ntfy(request: NtfyTestRequest):
 
 
 # ---------------------------------------------------------------------------
+# Sunsethue sunrise/sunset quality forecasts (overlay variables)
+# ---------------------------------------------------------------------------
+
+class SunsethueSettings(BaseModel):
+    api_key: str = ''
+
+
+@router.get("/sunsethue", response_model=SunsethueSettings)
+async def get_sunsethue_settings():
+    """The stored Sunsethue API key (empty when unset)."""
+    from ..services.sunsethue import get_api_key
+    return SunsethueSettings(api_key=get_api_key())
+
+
+@router.put("/sunsethue", response_model=SunsethueSettings)
+async def update_sunsethue_settings(settings: SunsethueSettings):
+    """Store the Sunsethue API key used for the sunset/sunrise overlay variables."""
+    from ..services.sunsethue import set_api_key
+    key = settings.api_key.strip()
+    set_api_key(key)
+    logger.info("Sunsethue API key %s", "updated" if key else "cleared")
+    return SunsethueSettings(api_key=key)
+
+
+class SunsethueTestRequest(BaseModel):
+    api_key: str = ''
+
+
+@router.post("/sunsethue/test", response_model=WebhookTestResponse)
+async def test_sunsethue(request: SunsethueTestRequest):
+    """Validate a Sunsethue API key with a lightweight request."""
+    from ..services import sunsethue
+    success, message = await asyncio.to_thread(sunsethue.test_api_key, request.api_key)
+    return WebhookTestResponse(success=success, message=message)
+
+
+# ---------------------------------------------------------------------------
 # Custom watermark images (used by the overlay watermark editor)
 # ---------------------------------------------------------------------------
 

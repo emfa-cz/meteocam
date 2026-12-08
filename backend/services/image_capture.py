@@ -14,7 +14,7 @@ from .thumbnail_generator import generate_thumbnail
 from .sun import sunrise_sunset
 from .weather import get_current_variables
 from ..helpers.file_helpers import resolve_capture_path, make_relative, overlay_companion_path
-from ..helpers.template_vars import build_datetime_vars
+from ..helpers.template_vars import build_datetime_vars, SUNSETHUE_OVERLAY_VARS
 from ..helpers.url_helpers import redact_url_credentials, scrub_credentials_from_text
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,8 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
             # the size/thumbnail/DB work, so 'snapshots' mode stores (and
             # thumbnails) the overlaid frame.
             weather_vars, weather_json = _fetch_weather_for_job(job)
-            _maybe_bake_overlay(job, output_path, now, count_val, weather_vars)
+            sunsethue_vars, sunsethue_json = _fetch_sunsethue_for_job(job, now)
+            _maybe_bake_overlay(job, output_path, now, count_val, weather_vars, sunsethue_vars)
 
             file_size = os.path.getsize(output_path)
             
@@ -143,9 +144,9 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
                 from .import_service import get_captures_path
                 rel_output = make_relative(output_path, get_captures_path())
                 cursor.execute("""
-                    INSERT INTO captures (job_id, file_path, file_size, captured_at, weather)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (job['id'], rel_output, file_size, to_iso(get_now()), weather_json))
+                    INSERT INTO captures (job_id, file_path, file_size, captured_at, weather, sunsethue)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (job['id'], rel_output, file_size, to_iso(get_now()), weather_json, sunsethue_json))
                 
                 # Update job statistics and clear warning message
                 cursor.execute("""
@@ -180,8 +181,33 @@ def _fetch_weather_for_job(job: Dict[str, Any]) -> tuple:
         return {}, None
 
 
+def _fetch_sunsethue_for_job(job: Dict[str, Any], now) -> tuple:
+    """(overlay variables, raw JSON) for the job's Sunsethue forecast, or ({}, None).
+
+    Only runs when a job location is set, an API key is configured, and the
+    job's overlay actually references a Sunsethue variable — so a job that
+    never shows one doesn't spend API credits."""
+    from .sunsethue import get_forecast_variables, get_api_key
+    from .text_overlay import job_uses_sunsethue
+
+    latitude = job.get('latitude')
+    longitude = job.get('longitude')
+    if latitude is None or longitude is None:
+        return {}, None
+    try:
+        if not get_api_key():
+            return {}, None
+        if not job_uses_sunsethue(job):
+            return {}, None
+        return get_forecast_variables(latitude, longitude, now.date())
+    except Exception as e:
+        logger.warning(f"Sunsethue lookup failed for job {job.get('id')}: {e}")
+        return {}, None
+
+
 def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number: int,
-                        weather_vars: Optional[Dict[str, str]] = None) -> None:
+                        weather_vars: Optional[Dict[str, str]] = None,
+                        sunsethue_vars: Optional[Dict[str, str]] = None) -> None:
     """Burn the job's text overlay (and/or watermark) into the snapshot, when
     configured to.
 
@@ -212,9 +238,12 @@ def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number
         variables.update(build_datetime_vars(now))
         if weather_vars:
             variables.update(weather_vars)
+        if sunsethue_vars:
+            variables.update(sunsethue_vars)
         # Defaults so a template never leaks a literal {temp}/{sunrise}/... when
-        # the location is unset or the weather lookup failed.
-        for key in ('temp', 'humidity', 'wind', 'pressure', 'conditions', 'sunrise', 'sunset'):
+        # the location is unset or a lookup failed.
+        for key in ('temp', 'humidity', 'wind', 'pressure', 'conditions',
+                    'sunrise', 'sunset', *SUNSETHUE_OVERLAY_VARS):
             variables.setdefault(key, '')
         if job.get('latitude') is not None and job.get('longitude') is not None:
             try:

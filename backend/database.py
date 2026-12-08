@@ -231,6 +231,8 @@ def init_db():
         # existing database and is a cheap no-op where the column is present.
         # Capture-time weather snapshot (JSON of the overlay variables)
         ensure_column(conn, "captures", "weather", "TEXT")
+        # Capture-time Sunsethue forecast snapshot (JSON, per event)
+        ensure_column(conn, "captures", "sunsethue", "TEXT")
         # Encoder actually used for a build (display/debugging)
         ensure_column(conn, "processed_videos", "encoder", "TEXT")
         

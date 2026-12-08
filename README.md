@@ -72,6 +72,9 @@ Typical uses:
 - **Weather data in overlays**: current conditions from Open-Meteo (free, no
   API key) — temperature, humidity, wind, pressure and conditions text, stored
   with every snapshot so videos show the weather *at capture time*
+- **Sunrise/sunset quality forecasts**: optional [Sunsethue](https://sunsethue.com/dev-api)
+  sunset/sunrise quality, cloud cover and label overlay variables (bring your
+  own API key), stored with each snapshot like the weather
 - Supports **RTSP/RTSPS** streams, **HTTP/HTTPS** image endpoints, and local
   **USB / Raspberry Pi cameras**
 - Per-job capture quality, resolution (native or preset sizes) and file naming
@@ -537,6 +540,12 @@ resolved at capture/build time.
 | `{wind}` | Wind speed | `15 km/h` | Overlay |
 | `{pressure}` | Surface pressure | `1013 hPa` | Overlay |
 | `{conditions}` | Weather conditions text | `Partly cloudy` | Overlay |
+| `{sunset_quality}` | Sunsethue sunset quality — needs a location and API key | `78%` | Overlay |
+| `{sunset_quality_text}` | Sunsethue sunset quality label | `Good` | Overlay |
+| `{sunset_cloud_cover}` | Sunsethue sunset cloud cover | `20%` | Overlay |
+| `{sunrise_quality}` | Sunsethue sunrise quality — needs a location and API key | `45%` | Overlay |
+| `{sunrise_quality_text}` | Sunsethue sunrise quality label | `Fair` | Overlay |
+| `{sunrise_cloud_cover}` | Sunsethue sunrise cloud cover | `32%` | Overlay |
 
 Naming patterns are validated against filesystem-unsafe characters
 (`< > : " / \ | ? *`). Use `{hour}{minute}{second}` for a filesystem-safe time
@@ -581,12 +590,26 @@ from Open-Meteo and are stored with each snapshot, so overlays show the
 weather at that moment. Enable **Daylight Only** on the job to replace a fixed
 time window with the actual sunrise/sunset for that location.
 
+### Sunsethue sunrise/sunset forecasts
+
+The `{sunrise_quality}`, `{sunrise_quality_text}`, `{sunrise_cloud_cover}` and
+`{sunset_*}` variables show [Sunsethue](https://sunsethue.com/dev-api)
+sunrise/sunset quality forecasts (a 0–100% score, its label and the cloud
+cover) for the job's location. They need a **job location** plus a **Sunsethue
+API key**, which you paste into **Settings → Sunsethue Forecasts** (create one
+in the Sunsethue developer portal; the free tier is plenty for personal use).
+Like the weather variables, the forecast is fetched at capture time and stored
+with each snapshot, so videos show what was predicted for that day's light.
+Leaving the key empty disables the feature and none of these lookups run.
+
 Examples:
 
 - **Date stamp:** `{job_name} - {date} {time}` → `MyJob - 2026-03-19 23:14:00`
 - **Frame counter:** `Frame {frame} of {total_frames}` → `Frame 1 of 500`
 - **Compact:** `{month}/{day} {hour}:{minute}` → `03/19 23:14`
 - **Month name:** `{full_month} {day}, {year}` → `March 19, 2026`
+- **Tonight's sunset:** `Sunset {sunset_quality} — {sunset_quality_text}` → `Sunset 78% — Good`
+- **Clouds at sunrise:** `Sunrise clouds {sunrise_cloud_cover}` → `Sunrise clouds 32%`
 
 ---
 
@@ -864,6 +887,18 @@ FPS, and `auto_build_encoder` accepts `auto`, `libx264`, `h264_nvenc`,
 `h264_qsv`, `h264_vaapi` or `h264_v4l2m2m`. Setting `latitude`/`longitude` on
 a job (PATCH or the job editor) enables the weather overlay variables;
 `"daylight_only": true` switches its capture window to sunrise/sunset.
+
+**Store a Sunsethue API key (for the `{sunset_quality}` overlay variables)**
+
+```bash
+curl -X PUT http://localhost:8080/api/settings/sunsethue \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"api_key": "YOUR_SUNSETHUE_KEY"}'
+```
+
+The same key can be validated with `POST /api/settings/sunsethue/test` and read
+back with `GET /api/settings/sunsethue`.
 
 **Pin a job to the dashboard (max 3) and read the pinned cameras**
 

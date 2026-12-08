@@ -36,6 +36,12 @@ TEMPLATE_VARS = [
     ('wind',         'Wind speed, e.g. 15 km/h',           'overlay'),
     ('pressure',     'Surface pressure, e.g. 1013 hPa',    'overlay'),
     ('conditions',   'Weather conditions text',            'overlay'),
+    ('sunrise_quality',      'Sunsethue sunrise quality, e.g. 45%',  'overlay'),
+    ('sunrise_quality_text', 'Sunsethue sunrise quality label',      'overlay'),
+    ('sunrise_cloud_cover',  'Sunsethue sunrise cloud cover, e.g. 32%', 'overlay'),
+    ('sunset_quality',       'Sunsethue sunset quality, e.g. 78%',   'overlay'),
+    ('sunset_quality_text',  'Sunsethue sunset quality label',       'overlay'),
+    ('sunset_cloud_cover',   'Sunsethue sunset cloud cover, e.g. 20%', 'overlay'),
 ]
 
 # Derived per-context lists
@@ -47,11 +53,17 @@ DYNAMIC_OVERLAY_VARS = [
     'date', 'time', 'datetime', 'timestamp', 'year', 'month', 'full_month',
     'day', 'hour', 'minute', 'second', 'frame', 'total_frames',
     'sunrise', 'sunset', 'temp', 'humidity', 'wind', 'pressure', 'conditions',
+    'sunrise_quality', 'sunrise_quality_text', 'sunrise_cloud_cover',
+    'sunset_quality', 'sunset_quality_text', 'sunset_cloud_cover',
 ]
 
 # Subsets used to avoid needless lookups when a template doesn't use them
 WEATHER_OVERLAY_VARS = ['temp', 'humidity', 'wind', 'pressure', 'conditions']
 SUN_OVERLAY_VARS = ['sunrise', 'sunset']
+SUNSETHUE_OVERLAY_VARS = [
+    'sunrise_quality', 'sunrise_quality_text', 'sunrise_cloud_cover',
+    'sunset_quality', 'sunset_quality_text', 'sunset_cloud_cover',
+]
 
 # ---------------------------------------------------------------------------
 # Naming pattern validation

@@ -619,6 +619,28 @@
                         </div>
                     </div>
 
+                    <!-- Sunsethue Forecasts Section -->
+                    <div class="settings-section">
+                        <h3>Sunsethue Forecasts</h3>
+                        <p class="settings-description">
+                            Optional sunrise/sunset quality forecasts from
+                            <a href="https://sunsethue.com/dev-api" target="_blank" rel="noopener" style="color: var(--primary-color);">Sunsethue</a>
+                            for the overlay variables <code>{sunset_quality}</code>, <code>{sunset_quality_text}</code>,
+                            <code>{sunset_cloud_cover}</code> and their <code>{sunrise_*}</code> equivalents (requires a job location).
+                            Create an API key in the Sunsethue developer portal and paste it here; leave empty to disable.
+                        </p>
+                        <div class="webhook-settings">
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="sunsethue-api-key">API Key</label>
+                                <input type="password" id="sunsethue-api-key" class="form-control webhook-input" placeholder="Your Sunsethue API key" autocomplete="off" oninput="markSunsethueDirty()">
+                            </div>
+                            <div class="webhook-actions">
+                                <button class="btn btn-secondary compare-btn" onclick="testSunsethue()">Test Key</button>
+                                <button class="btn btn-accent" id="sunsethue-save-btn" onclick="saveSunsethueSettings()" disabled>Save</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Storage Guard Section -->
                     <div class="settings-section">
                         <h3>Storage Guard</h3>

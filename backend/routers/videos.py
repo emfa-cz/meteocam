@@ -151,6 +151,7 @@ def _overlay_preview_context(capture_id: Optional[int]) -> dict:
     context = {
         'file_path': None,
         'weather': None,
+        'sunsethue': None,
         'captured_at': None,
         'latitude': None,
         'longitude': None,
@@ -161,15 +162,15 @@ def _overlay_preview_context(capture_id: Optional[int]) -> dict:
 
     with get_db() as conn:
         row = conn.execute(
-            "SELECT c.file_path, c.weather, c.captured_at, j.latitude, j.longitude, "
+            "SELECT c.file_path, c.weather, c.sunsethue, c.captured_at, j.latitude, j.longitude, "
             "c.job_id FROM captures c LEFT JOIN jobs j ON j.id = c.job_id "
             "WHERE c.id = ?",
             (capture_id,)
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Capture not found")
-        (context['file_path'], context['weather'], context['captured_at'],
-         context['latitude'], context['longitude'], job_id) = row
+        (context['file_path'], context['weather'], context['sunsethue'],
+         context['captured_at'], context['latitude'], context['longitude'], job_id) = row
         if job_id is not None and context['captured_at']:
             count = conn.execute(
                 "SELECT COUNT(*) FROM captures WHERE job_id = ? AND captured_at <= ?",
@@ -188,9 +189,10 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
     aligned with the snapshot even when the browser timezone differs.
     """
     from ..utils import get_now, parse_iso, get_local_timezone
-    from ..helpers.template_vars import WEATHER_OVERLAY_VARS
+    from ..helpers.template_vars import WEATHER_OVERLAY_VARS, SUNSETHUE_OVERLAY_VARS
     from ..services.sun import sunrise_sunset
     from ..services.weather import get_current_variables, format_current
+    from ..services.sunsethue import format_forecast
 
     now = get_now()
     ref_dt = now
@@ -207,7 +209,7 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
         'total_frames': frame if context.get('frame_number') else '100',
         **build_datetime_vars(ref_dt),
     }
-    for key in (*WEATHER_OVERLAY_VARS, 'sunrise', 'sunset'):
+    for key in (*WEATHER_OVERLAY_VARS, 'sunrise', 'sunset', *SUNSETHUE_OVERLAY_VARS):
         variables[key] = ''
 
     if context.get('weather'):
@@ -224,6 +226,16 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
                 else:
                     # Raw Open-Meteo `current` payload, as written at capture time.
                     variables.update(format_current(stored))
+        except (ValueError, TypeError):
+            pass
+
+    if context.get('sunsethue'):
+        try:
+            stored = context['sunsethue']
+            if isinstance(stored, str):
+                stored = json.loads(stored)
+            if isinstance(stored, dict):
+                variables.update(format_forecast(stored))
         except (ValueError, TypeError):
             pass
 
@@ -245,6 +257,18 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
         try:
             live, _ = get_current_variables(latitude, longitude)
             variables.update({k: v for k, v in live.items() if v})
+        except Exception:
+            pass
+
+    # Same fallback for a Sunsethue forecast the capture didn't store yet, but
+    # only while the frame's day is inside the provider's forecast horizon.
+    if (latitude is not None and longitude is not None
+            and not context.get('sunsethue') and not variables.get('sunset_quality')):
+        try:
+            from ..services.sunsethue import get_forecast_variables, is_within_horizon
+            if is_within_horizon(ref_dt.date()):
+                live, _ = get_forecast_variables(latitude, longitude, ref_dt.date())
+                variables.update({k: v for k, v in live.items() if v})
         except Exception:
             pass
 

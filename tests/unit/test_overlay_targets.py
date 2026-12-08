@@ -328,8 +328,9 @@ def test_overlay_preview_context_without_capture():
     from backend.routers.videos import _overlay_preview_context
 
     assert _overlay_preview_context(None) == {
-        'file_path': None, 'weather': None, 'captured_at': None,
-        'latitude': None, 'longitude': None, 'frame_number': None,
+        'file_path': None, 'weather': None, 'sunsethue': None,
+        'captured_at': None, 'latitude': None, 'longitude': None,
+        'frame_number': None,
     }
 
 

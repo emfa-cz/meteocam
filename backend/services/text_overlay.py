@@ -14,10 +14,11 @@ from PIL import Image, ImageDraw, ImageFont
 from .. import config
 from ..helpers.template_vars import (
     TEXT_OVERLAY_VARS, DYNAMIC_OVERLAY_VARS,
-    WEATHER_OVERLAY_VARS, SUN_OVERLAY_VARS,
+    WEATHER_OVERLAY_VARS, SUN_OVERLAY_VARS, SUNSETHUE_OVERLAY_VARS,
     build_datetime_vars, empty_datetime_vars,
 )
 from .sun import sunrise_sunset
+from .sunsethue import format_forecast
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,24 @@ def overlay_target(config: Optional[Dict[str, Any]]) -> str:
         return 'timelapse'
     target = config.get('target')
     return target if target in OVERLAY_TARGETS else 'timelapse'
+
+
+def config_uses_sunsethue(config: Optional[Dict[str, Any]]) -> bool:
+    """True when any text element references a Sunsethue variable.
+
+    Used to skip the API lookup (and its credits) for jobs whose overlay never
+    shows Sunsethue data."""
+    if not isinstance(config, dict):
+        return False
+    return any(
+        _has_any_var(str(el.get('text') or ''), SUNSETHUE_OVERLAY_VARS)
+        for el in _text_elements(config)
+    )
+
+
+def job_uses_sunsethue(job: dict) -> bool:
+    """True when the job's overlay references any Sunsethue variable."""
+    return config_uses_sunsethue(job_overlay_config(job))
 
 
 # ─── Watermark ───
@@ -574,12 +593,16 @@ def process_frames_with_overlay(
     from ..helpers.file_helpers import resolve_capture_path
 
     output_paths = []
-    text = str(config.get('text') or '')
-    weather_needed = _has_any_var(text, WEATHER_OVERLAY_VARS)
-    sunrise_needed = _has_any_var(text, SUN_OVERLAY_VARS)
+    # Scan every text element (legacy single `text` or the v2 `texts` array) so
+    # a template that needs a lookup triggers it regardless of config shape.
+    all_text = ' '.join(str(el.get('text') or '') for el in _text_elements(config))
+    weather_needed = _has_any_var(all_text, WEATHER_OVERLAY_VARS)
+    sunrise_needed = _has_any_var(all_text, SUN_OVERLAY_VARS)
+    sunsethue_needed = _has_any_var(all_text, SUNSETHUE_OVERLAY_VARS)
     latitude = (job or {}).get('latitude')
     longitude = (job or {}).get('longitude')
     sun_needed = sunrise_needed and latitude is not None and longitude is not None
+    location_known = latitude is not None and longitude is not None
 
     for i, capture in enumerate(captures):
         file_path = resolve_capture_path(capture[2])  # file_path column
@@ -628,6 +651,27 @@ def process_frames_with_overlay(
             except Exception as e:
                 logger.debug(f"Sunrise/sunset unavailable for frame {i}: {e}")
 
+        if sunsethue_needed:
+            # Always present the keys so an unresolved {sunset_quality} doesn't
+            # leak into the rendered text; stored capture-time values win.
+            variables.update({key: '' for key in SUNSETHUE_OVERLAY_VARS})
+            stored = _stored_sunsethue(capture)
+            if stored:
+                variables.update(format_forecast(stored))
+            elif dt is not None and location_known:
+                # Older captures have no stored forecast — fall back to a live
+                # lookup for the frame's day while it is still within the
+                # provider's forecast horizon.
+                try:
+                    from .sunsethue import (
+                        get_forecast_variables, is_within_horizon,
+                    )
+                    if is_within_horizon(dt.date()):
+                        live, _ = get_forecast_variables(latitude, longitude, dt.date())
+                        variables.update({k: v for k, v in live.items() if v})
+                except Exception as e:
+                    logger.debug(f"Sunsethue forecast unavailable for frame {i}: {e}")
+
         out_name = f"frame_{i:06d}.jpg"
         out_path = os.path.join(temp_dir, out_name)
 
@@ -652,11 +696,11 @@ def _has_any_var(text: str, names) -> bool:
     return any('{' + name + '}' in text for name in names)
 
 
-def _stored_weather(capture) -> Optional[Dict[str, str]]:
-    """The capture-time weather JSON stored on a capture row, if any.
+def _stored_json(capture, column: str) -> Optional[Dict[str, str]]:
+    """JSON stored in a capture row column (dict rows pass through).
     Rows without the column (or with invalid JSON) yield None."""
     try:
-        raw = capture['weather']
+        raw = capture[column]
     except (IndexError, KeyError, TypeError):
         return None
     if not raw:
@@ -668,6 +712,16 @@ def _stored_weather(capture) -> Optional[Dict[str, str]]:
     except (ValueError, TypeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _stored_weather(capture) -> Optional[Dict[str, str]]:
+    """The capture-time weather JSON stored on a capture row, if any."""
+    return _stored_json(capture, 'weather')
+
+
+def _stored_sunsethue(capture) -> Optional[Dict[str, Any]]:
+    """The capture-time Sunsethue forecast JSON stored on a capture row."""
+    return _stored_json(capture, 'sunsethue')
 
 
 def _has_dynamic_variables(text: str) -> bool:
