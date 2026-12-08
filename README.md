@@ -565,13 +565,15 @@ A job's overlay has a **render target**:
   `..._overlay.jpg` twin) and every build produces two videos, with and
   without the overlay.
 
-The overlay editor is a WYSIWYG stage: add any number of text elements, give
-each its own font, size, colors and background, and drag it where you want it
-— positions are stored in percent, so they fit any image size. The optional
-**watermark** works the same way: use the bundled Meteocam logo or upload your
-own image, then drag it into place. The job editor previews everything on the
-job's latest capture (or, for a brand-new job, on a frame fetched from the
-stream URL).
+The overlay editor is a WYSIWYG stage: add any number of text elements
+(multi-line text is supported — Enter adds a new line), give each its own
+font, size, colors and background, and drag it where you want it — positions
+are stored in percent, so they fit any image size, and sizes are percent of
+the image height with optional decimals. The optional **watermark** works the
+same way: use the bundled Meteocam logo or upload your own image, then drag it
+into place. The job editor previews everything on the job's latest capture
+(or, for a brand-new job, on a frame fetched from the stream URL), using the
+job's real name for `{job_name}`.
 
 The weather and sunrise/sunset variables need a **job location** (latitude and
 longitude — the job editor can search for a city by name). Conditions come

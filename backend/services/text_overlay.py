@@ -374,6 +374,14 @@ def _get_text_bbox(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTyp
     return (bbox[2] - bbox[0], bbox[3] - bbox[1], bbox[0], bbox[1])
 
 
+def _font_size_px(image_height: int, font_size_pct: float) -> int:
+    """Pixel font size for a percentage of image height.
+
+    Decimals are allowed and only a 1px floor applies, so WYSIWYG previews and
+    rendered output agree at very small sizes."""
+    return max(1, round(image_height * font_size_pct / 100.0))
+
+
 def _draw_text_element(image: Image.Image, element: Dict[str, Any],
                        variables: Optional[Dict[str, str]]) -> Image.Image:
     """Draw one text element (single line box, free position) onto an image."""
@@ -396,7 +404,7 @@ def _draw_text_element(image: Image.Image, element: Dict[str, Any],
     bg_opacity = element.get('background_opacity', 0.5)
 
     # Convert percentage to pixels based on image height
-    font_size_px = max(8, int(image.height * font_size_pct / 100))
+    font_size_px = _font_size_px(image.height, font_size_pct)
 
     font = _load_font(font_name, font_size_px, bold)
     color_rgba = _hex_to_rgba(color, color_opacity)

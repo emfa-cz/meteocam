@@ -101,6 +101,42 @@ def test_bake_overlay_skips_disabled_config(tmp_path):
     assert src.read_bytes() == before
 
 
+def test_font_size_pixel_math():
+    # 0.5% of 320px -> 2px (used to be clamped to a minimum of 8px)
+    assert text_overlay._font_size_px(320, 0.5) == 2
+    assert text_overlay._font_size_px(1440, 1) == 14
+    assert text_overlay._font_size_px(100, 0.1) == 1  # 1px floor
+    assert text_overlay._font_size_px(400, 5) == 20
+
+
+def _bright_rows(out, threshold=180):
+    width, height = out.size
+    data = out.convert('RGB').tobytes()
+    rows = []
+    for y in range(height):
+        row = data[y * width * 3:(y + 1) * width * 3]
+        if any(
+            row[i] > threshold and row[i + 1] > threshold and row[i + 2] > threshold
+            for i in range(0, len(row), 3)
+        ):
+            rows.append(y)
+    return rows
+
+
+def test_multiline_text_renders_two_lines():
+    img = Image.new('RGB', (400, 300), (20, 20, 20))
+    config = {'enabled': True, 'texts': [
+        {'text': 'line one\nline two', 'font_size': 10, 'background': False,
+         'color': '#FFFFFF', 'x': 2, 'y': 2, 'h_align': 'left', 'v_align': 'top'},
+    ]}
+    out = text_overlay.apply_overlay(img, config, {})
+
+    rows = _bright_rows(out)
+    assert rows, "text should render"
+    gaps = [rows[i + 1] - rows[i] for i in range(len(rows) - 1)]
+    assert any(gap > 2 for gap in gaps), "two lines must be separated by a blank band"
+
+
 def test_delete_capture_file_removes_companion(tmp_path):
     src = tmp_path / 'img.jpg'
     Image.new('RGB', (8, 8), (0, 0, 0)).save(src)

@@ -3981,11 +3981,11 @@ function _overlayRgba(hex, opacity) {
 }
 
 /** Sample values so the WYSIWYG shows realistic proportions for {variables}. */
-function _overlaySampleVars() {
+function _overlaySampleVars(jobName) {
     const now = new Date();
     const p = n => String(n).padStart(2, '0');
     return {
-        job_name: 'Sample Job', frame: '1', total_frames: '100',
+        job_name: jobName || 'Sample Job', frame: '1', total_frames: '100',
         timestamp: `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`,
         date: `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`,
         time: `${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`,
@@ -3999,10 +3999,22 @@ function _overlaySampleVars() {
     };
 }
 
-function _overlayResolveSample(text) {
-    const vars = _overlaySampleVars();
+function _overlayResolveSample(text, jobName) {
+    const vars = _overlaySampleVars(jobName);
     return String(text || '').replace(/\{([a-z_]+)\}/gi,
         (match, name) => (vars[name] !== undefined ? vars[name] : match));
+}
+
+/** The job name shown in the WYSIWYG for {job_name} — the real job when the
+ * editor knows it, so the preview matches the rendered captures. */
+function _overlaySampleJobName(prefix) {
+    if (prefix === 'edit-ab') return window._editOverlayJob?.name || 'Sample Job';
+    if (prefix === 'create-ab') {
+        const typed = document.getElementById('job_name')?.value.trim();
+        return typed || 'Sample Job';
+    }
+    if (prefix === 'build') return window._overlayJobName || 'Sample Job';
+    return 'Sample Job';
 }
 
 function _overlayGeometry(el) {
@@ -4138,7 +4150,7 @@ function generateOverlayHTML(prefix, opts = {}) {
         </div>
         <div id="${prefix}-overlay-fields" class="toggle-fields disabled">
             <div style="display:flex; gap:0.75rem; align-items:flex-start; flex-wrap:wrap;">
-                <div style="flex: 1 1 340px; min-width: 260px;">
+                <div style="flex: 1 1 58%; min-width: 320px;">
                     <div id="${prefix}-overlay-stage" style="position:relative; width:100%; border:1px solid var(--border-color); border-radius:var(--radius-lg); overflow:hidden; background:var(--surface-color);">
                         <img id="${prefix}-overlay-base" alt="" draggable="false" style="display:none; width:100%; vertical-align:top;">
                         <div id="${prefix}-overlay-placeholder" style="width:100%; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:var(--text-secondary); font-size:0.8rem;">No preview</div>
@@ -4148,7 +4160,7 @@ function generateOverlayHTML(prefix, opts = {}) {
                         Drag items on the image to move them — positions are stored as percentages and fit any image size.
                     </small>
                 </div>
-                <div style="flex: 1 1 340px; min-width: 260px; display:flex; flex-direction:column; gap:0.4rem;">
+                <div style="flex: 1 1 360px; min-width: 300px; display:flex; flex-direction:column; gap:0.4rem;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
                         <strong style="font-size:0.8rem;">Text elements</strong>
                         <button type="button" class="btn btn-sm btn-secondary" onclick="overlayAddText('${prefix}')">+ Add text</button>
@@ -4200,14 +4212,13 @@ function _overlayRenderCards(prefix) {
 
     container.innerHTML = st.texts.map((el, i) => `
         <div class="overlay-card" data-card-idx="${i}" style="border:1px solid var(--border-color); border-radius:6px; padding:0.5rem 0.5rem 0.45rem; margin-bottom:0.4rem;">
-            <div style="display:flex; gap:0.35rem; align-items:center;">
-                <input type="text" class="form-control" style="flex:1; font-size:0.8rem;" value="${escapeAttr(el.text)}" placeholder="{job_name}"
-                       oninput="overlaySetText('${prefix}', ${i}, this.value)">
+            <div style="display:flex; gap:0.35rem; align-items:flex-start;">
+                <textarea class="form-control" rows="2" style="flex:1; font-size:0.8rem; resize:vertical; min-height:44px;" placeholder="{job_name} — Enter for a new line" title="Enter adds a new line" oninput="overlaySetText('${prefix}', ${i}, this.value)">${escapeHtml(el.text)}</textarea>
                 <button type="button" class="btn-icon" style="padding:0.15rem 0.4rem;" title="Remove text" onclick="overlayRemoveText('${prefix}', ${i})">✕</button>
             </div>
             <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:0.35rem;">
                 <select class="form-control" style="flex:0 0 118px; font-size:0.75rem;" onchange="overlaySetProp('${prefix}', ${i}, 'font', this.value)">${fontOpts}</select>
-                <input type="number" class="form-control" style="width:56px; font-size:0.75rem;" min="1" max="20" value="${el.font_size}" title="Size (% of image height)" oninput="overlaySetProp('${prefix}', ${i}, 'font_size', parseInt(this.value) || 5)">
+                <input type="number" class="form-control" style="width:64px; font-size:0.75rem;" min="0.5" max="20" step="0.1" value="${el.font_size}" title="Size (% of image height, decimals allowed)" oninput="overlaySetProp('${prefix}', ${i}, 'font_size', parseFloat(this.value) || 5)">
                 <label style="display:flex; align-items:center; gap:0.25rem; font-size:0.75rem; cursor:pointer;"><input type="checkbox" ${el.bold ? 'checked' : ''} onchange="overlaySetProp('${prefix}', ${i}, 'bold', this.checked)">Bold</label>
                 <input type="color" value="${escapeAttr(el.color)}" title="Text color" style="width:22px; height:22px; border:none; padding:0; border-radius:50%; background:none; cursor:pointer;" oninput="overlaySetProp('${prefix}', ${i}, 'color', this.value)">
                 <input type="range" min="0" max="100" value="${Math.round((el.color_opacity ?? 1) * 100)}" title="Text opacity" style="flex:1; height:12px;" oninput="overlaySetProp('${prefix}', ${i}, 'color_opacity', parseInt(this.value) / 100)">
@@ -4232,11 +4243,12 @@ function _overlayRenderStage(prefix) {
     if (!layer) return;
 
     let html = '';
+    const sampleName = _overlaySampleJobName(prefix);
     st.texts.forEach((el, i) => {
         const bg = el.background
             ? `background:${_overlayRgba(el.background_color, el.background_opacity ?? 0.5)}; border-radius:4px;`
             : '';
-        const sample = escapeHtml(_overlayResolveSample(el.text)) || '<span style="opacity:0.45;">(empty)</span>';
+        const sample = escapeHtml(_overlayResolveSample(el.text, sampleName)) || '<span style="opacity:0.45;">(empty)</span>';
         html += `<div data-ov-item="text" data-ov-index="${i}" title="Drag to move" style="position:absolute; left:0; top:0; cursor:move; user-select:none; white-space:pre; padding:1px 4px; font-family:${_overlayFontFamily(el.font)}; color:${_overlayRgba(el.color, el.color_opacity ?? 1)}; ${bg}">${sample}</div>`;
     });
     const wm = st.watermark || {};
@@ -4265,7 +4277,14 @@ function _overlayPositionStage(prefix) {
         const el = kind === 'wm' ? st.watermark : st.texts[parseInt(item.dataset.ovIndex, 10)];
         if (!el) return;
         if (kind === 'text') {
-            item.style.fontSize = Math.max(6, Math.round(height * (el.font_size || 5) / 100)) + 'px';
+            // Match the server renderer exactly: percent of image height, no
+            // rounding up (decimals allowed), plus its background padding and
+            // corner radius rules
+            const fs = Math.max(1, height * (el.font_size || 5) / 100);
+            item.style.fontSize = fs.toFixed(2) + 'px';
+            const pad = Math.max(2, Math.floor(fs * 0.2));
+            item.style.padding = `${pad}px`;
+            item.style.borderRadius = Math.max(1, Math.floor(fs * 0.15)) + 'px';
         }
         const geo = _overlayGeometry(el);
         const boxW = item.offsetWidth;
@@ -4300,6 +4319,18 @@ function _overlaySetBase(prefix, url) {
     const placeholder = document.getElementById(`${prefix}-overlay-placeholder`);
     if (!img) return;
     if (url) {
+        img.onload = () => {
+            img.style.display = 'block';
+            if (placeholder) placeholder.style.display = 'none';
+            _overlayPositionStage(prefix);
+        };
+        img.onerror = () => {
+            img.style.display = 'none';
+            if (placeholder) {
+                placeholder.innerHTML = '<div style="font-size:0.8rem; color:var(--text-secondary);">Preview image unavailable</div>';
+                placeholder.style.display = 'flex';
+            }
+        };
         img.src = url;
         img.style.display = 'block';
         if (placeholder) placeholder.style.display = 'none';
@@ -4541,6 +4572,13 @@ function initCreateJobOverlay() {
             }
         },
     });
+
+    // Keep the WYSIWYG's {job_name} in sync with the typed job name
+    const nameInput = document.getElementById('job_name');
+    if (nameInput && !nameInput._overlayStageWired) {
+        nameInput._overlayStageWired = true;
+        nameInput.addEventListener('input', () => _overlayRenderStage('create-ab'));
+    }
 }
 
 function initEditJobOverlay(job) {
