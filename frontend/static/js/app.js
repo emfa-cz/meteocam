@@ -4090,9 +4090,9 @@ function generateOverlayHTML(prefix, opts = {}) {
         : 'Burn the overlay into this build';
 
     const targetHtml = showTarget ? `
-            <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.8rem; margin:0;">
-                <span style="color:var(--text-secondary); white-space:nowrap;">Render into</span>
-                <select id="${prefix}-overlay-target" class="form-control" style="flex:0 0 240px; font-size:0.8rem;">
+            <label class="overlay-target-control">
+                <span class="overlay-target-label">Render into</span>
+                <select id="${prefix}-overlay-target" class="form-control overlay-target-select">
                     <option value="timelapse">Timelapse build (burn during rendering)</option>
                     <option value="snapshots">Snapshots (burn into the captures)</option>
                     <option value="both">Both (keep clean + burned copies)</option>
@@ -4111,24 +4111,24 @@ function generateOverlayHTML(prefix, opts = {}) {
             </div>
         </div>
         <div id="${prefix}-overlay-fields" class="toggle-fields disabled">
-            <div style="display:flex; gap:0.75rem; align-items:flex-start; flex-wrap:wrap;">
-                <div style="flex: 1 1 58%; min-width: 320px;">
-                    <div id="${prefix}-overlay-stage" style="position:relative; width:100%; border:1px solid var(--border-color); border-radius:var(--radius-lg); overflow:hidden; background:var(--surface-color);">
-                        <img id="${prefix}-overlay-base" alt="" draggable="false" style="display:none; width:100%; vertical-align:top;">
-                        <div id="${prefix}-overlay-placeholder" style="width:100%; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; color:var(--text-secondary); font-size:0.8rem;">No preview</div>
-                        <div id="${prefix}-overlay-layer" style="position:absolute; inset:0;"></div>
+            <div class="overlay-editor">
+                <div class="overlay-editor-preview">
+                    <div id="${prefix}-overlay-stage" class="overlay-stage">
+                        <img id="${prefix}-overlay-base" class="overlay-base" alt="" draggable="false">
+                        <div id="${prefix}-overlay-placeholder" class="overlay-placeholder">No preview</div>
+                        <div id="${prefix}-overlay-layer" class="overlay-layer"></div>
                     </div>
-                    <small style="color:var(--text-secondary); font-size:0.7rem; display:block; margin-top:0.25rem;">
+                    <small class="overlay-stage-hint">
                         Drag items on the image to move them — positions are stored as percentages and fit any image size.
                     </small>
                 </div>
-                <div style="flex: 1 1 360px; min-width: 300px; display:flex; flex-direction:column; gap:0.4rem;">
-                    <div style="display:flex; justify-content:space-between; align-items:center;">
-                        <strong style="font-size:0.8rem;">Text elements</strong>
+                <div class="overlay-editor-controls">
+                    <div class="overlay-controls-header">
+                        <strong>Text elements</strong>
                         <button type="button" class="btn btn-sm btn-secondary" onclick="overlayAddText('${prefix}')">+ Add text</button>
                     </div>
-                    <div id="${prefix}-overlay-cards"></div>
-                    <div style="border-top:1px solid var(--border-color); padding-top:0.5rem;">
+                    <div id="${prefix}-overlay-cards" class="overlay-cards"></div>
+                    <div class="overlay-watermark-settings">
                         <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.85rem; cursor:pointer; margin:0;">
                             <input type="checkbox" id="${prefix}-overlay-wm-enabled"> Watermark / logo
                         </label>

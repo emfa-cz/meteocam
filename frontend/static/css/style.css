@@ -2103,43 +2103,140 @@ body.detail-view-active .view.active {
     width: 130px;
 }
 
-/* Overlay two-column layout â†’ stacked: preview on top, compact controls below */
-.overlay-layout {
+/* Overlay editor: the preview always owns the full width and controls sit
+   below it. This keeps the image large on both phones and maximized windows,
+   instead of squeezing it into a narrow column beside the property cards. */
+.overlay-target-control {
     display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
+    align-items: center;
+    gap: 0.35rem;
+    flex: 1 1 280px;
+    min-width: 0;
+    margin: 0;
+    font-size: 0.8rem;
 }
 
-.overlay-controls {
+.overlay-target-label {
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.overlay-target-select {
+    flex: 1 1 240px;
+    width: auto;
+    min-width: 0;
+    max-width: 380px;
+    font-size: 0.8rem;
+}
+
+.overlay-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
     min-width: 0;
 }
 
-.overlay-controls .form-group {
-    margin-bottom: 0.4rem;
+.overlay-editor-preview,
+.overlay-editor-controls {
+    width: 100%;
+    min-width: 0;
 }
 
-.overlay-controls label {
+.overlay-stage {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    background: var(--surface-color);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+}
+
+.overlay-base {
+    display: none;
+    width: 100%;
+    vertical-align: top;
+}
+
+.overlay-placeholder {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
     font-size: 0.8rem;
-    margin-bottom: 0.15rem;
 }
 
-.overlay-controls .form-control {
-    padding: 0.4rem 0.6rem;
-    font-size: 0.85rem;
+.overlay-layer {
+    position: absolute;
+    inset: 0;
 }
 
-.overlay-controls small {
+.overlay-stage [data-ov-item] {
+    touch-action: none;
+}
+
+.overlay-stage-hint {
+    display: block;
+    margin-top: 0.25rem;
+    color: var(--text-secondary);
     font-size: 0.7rem;
 }
 
-.overlay-preview-panel {
-    width: 100%;
+.overlay-editor-controls {
     display: flex;
     flex-direction: column;
+    gap: 0.5rem;
 }
 
-.overlay-preview-panel img {
-    width: 100%;
+.overlay-controls-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.overlay-controls-header strong {
+    font-size: 0.8rem;
+}
+
+.overlay-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 0.5rem;
+    align-items: start;
+}
+
+.overlay-cards .overlay-card {
+    min-width: 0;
+    margin-bottom: 0 !important;
+}
+
+.overlay-watermark-settings {
+    border-top: 1px solid var(--border-color);
+    padding-top: 0.5rem;
+}
+
+@media (max-width: 640px) {
+    .overlay-target-control {
+        flex-direction: column;
+        align-items: stretch;
+        flex-basis: 100%;
+        gap: 0.2rem;
+    }
+
+    .overlay-target-select {
+        width: 100%;
+        max-width: none;
+    }
+
+    .overlay-editor {
+        gap: 0.75rem;
+    }
+
+    .overlay-cards {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 /* Fullscreen overlay preview lightbox */
@@ -2303,10 +2400,43 @@ body.detail-view-active .view.active {
     box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
 }
 
-/* Modals that host the overlay editor need room for its two-column layout */
+/* Modals that host the overlay editor need room for the full-width stage */
 #create-job-modal .modal-content,
 #process-video-modal .modal-content {
-    max-width: min(1200px, 96vw);
+    max-width: min(1400px, 96vw);
+}
+
+/* On phones the editors become true edge-to-edge sheets: no wasted modal
+   padding around an already narrow preview. */
+@media (max-width: 640px) {
+    #create-job-modal.active,
+    #process-video-modal.active {
+        padding: 0;
+        align-items: stretch;
+    }
+
+    #create-job-modal .modal-content,
+    #process-video-modal .modal-content {
+        width: 100%;
+        max-width: 100%;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-width: 0;
+        border-radius: 0;
+    }
+
+    #create-job-modal .modal-header,
+    #process-video-modal .modal-header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--surface-color);
+    }
+
+    #create-job-modal form,
+    #process-video-modal form {
+        padding: 1rem;
+    }
 }
 
 .modal-header {
