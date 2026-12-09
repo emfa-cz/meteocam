@@ -32,9 +32,18 @@ TEMPLATE_VARS = [
     ('sunrise',      'Sunrise time (HH:MM)',               'overlay'),
     ('sunset',       'Sunset time (HH:MM)',                'overlay'),
     ('temp',         'Temperature, e.g. 12.3°C',           'overlay'),
+    ('feels_like',   'Apparent temperature, e.g. 10.2°C',  'overlay'),
     ('humidity',     'Relative humidity, e.g. 78%',        'overlay'),
+    ('dew_point',    'Dew point, e.g. 8.1°C',              'overlay'),
     ('wind',         'Wind speed, e.g. 15 km/h',           'overlay'),
+    ('gusts',        'Wind gusts, e.g. 28 km/h',           'overlay'),
+    ('wind_dir',     'Wind direction, e.g. SW',            'overlay'),
     ('pressure',     'Surface pressure, e.g. 1013 hPa',    'overlay'),
+    ('pressure_msl', 'Sea-level pressure, e.g. 1015 hPa',  'overlay'),
+    ('clouds',       'Cloud cover, e.g. 45%',              'overlay'),
+    ('precip',       'Precipitation, e.g. 0.2 mm',         'overlay'),
+    ('uv',           'UV index, e.g. 3.4',                 'overlay'),
+    ('visibility',   'Visibility, e.g. 10.0 km',           'overlay'),
     ('conditions',   'Weather conditions text',            'overlay'),
     ('sunrise_quality',      'Sunsethue sunrise quality, e.g. 45%',  'overlay'),
     ('sunrise_quality_text', 'Sunsethue sunrise quality label',      'overlay'),
@@ -52,13 +61,20 @@ TEXT_OVERLAY_VARS   = [(n, d) for n, d, c in TEMPLATE_VARS if c in ('both', 'ove
 DYNAMIC_OVERLAY_VARS = [
     'date', 'time', 'datetime', 'timestamp', 'year', 'month', 'full_month',
     'day', 'hour', 'minute', 'second', 'frame', 'total_frames',
-    'sunrise', 'sunset', 'temp', 'humidity', 'wind', 'pressure', 'conditions',
+    'sunrise', 'sunset',
+    'temp', 'feels_like', 'humidity', 'dew_point', 'wind', 'gusts', 'wind_dir',
+    'pressure', 'pressure_msl', 'clouds', 'precip', 'uv', 'visibility',
+    'conditions',
     'sunrise_quality', 'sunrise_quality_text', 'sunrise_cloud_cover',
     'sunset_quality', 'sunset_quality_text', 'sunset_cloud_cover',
 ]
 
 # Subsets used to avoid needless lookups when a template doesn't use them
-WEATHER_OVERLAY_VARS = ['temp', 'humidity', 'wind', 'pressure', 'conditions']
+WEATHER_OVERLAY_VARS = [
+    'temp', 'feels_like', 'humidity', 'dew_point', 'wind', 'gusts', 'wind_dir',
+    'pressure', 'pressure_msl', 'clouds', 'precip', 'uv', 'visibility',
+    'conditions',
+]
 SUN_OVERLAY_VARS = ['sunrise', 'sunset']
 SUNSETHUE_OVERLAY_VARS = [
     'sunrise_quality', 'sunrise_quality_text', 'sunrise_cloud_cover',

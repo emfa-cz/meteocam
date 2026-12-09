@@ -191,7 +191,7 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
     from ..utils import get_now, parse_iso, get_local_timezone
     from ..helpers.template_vars import WEATHER_OVERLAY_VARS, SUNSETHUE_OVERLAY_VARS
     from ..services.sun import sunrise_sunset
-    from ..services.weather import get_current_variables, format_current
+    from ..services.weather import get_current_variables, variables_from_stored
     from ..services.sunsethue import format_forecast
 
     now = get_now()
@@ -218,14 +218,10 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
             if isinstance(stored, str):
                 stored = json.loads(stored)
             if isinstance(stored, dict):
-                if any(key in stored for key in WEATHER_OVERLAY_VARS):
-                    # Already-formatted variables (older rows).
-                    variables.update({
-                        key: str(stored[key]) for key in WEATHER_OVERLAY_VARS if key in stored
-                    })
-                else:
-                    # Raw Open-Meteo `current` payload, as written at capture time.
-                    variables.update(format_current(stored))
+                # Handles both the raw Open-Meteo `current` payload written by
+                # the capture service and already-formatted older rows.
+                stored_variables = variables_from_stored(stored)
+                variables.update({k: v for k, v in stored_variables.items() if v})
         except (ValueError, TypeError):
             pass
 

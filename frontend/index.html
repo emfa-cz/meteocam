@@ -488,6 +488,19 @@
                         </div>
                     </div>
 
+                    <!-- Weather Units Section -->
+                    <div class="settings-section">
+                        <h3>Weather Units</h3>
+                        <p class="settings-description">Units used for the weather overlay variables and stored with each new snapshot. Existing snapshots keep the units they were recorded in.</p>
+                        <div style="display: flex; align-items: center; gap: 1rem; margin-top: 0.75rem;">
+                            <label style="color: var(--text-secondary); font-size: 0.9rem;">Units</label>
+                            <div class="time-format-toggle">
+                                <button id="weather-units-metric" class="btn btn-sm" onclick="saveWeatherUnits('metric')">Metric (°C, km/h)</button>
+                                <button id="weather-units-imperial" class="btn btn-sm" onclick="saveWeatherUnits('imperial')">Imperial (°F, mph)</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Tags Manager Section -->
                     <div class="settings-section">
                         <h3>Tags</h3>

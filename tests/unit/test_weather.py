@@ -44,35 +44,123 @@ def test_format_current_units_and_missing_values():
     assert all(value == "" for value in empty.values())
 
 
+def test_format_current_imperial():
+    variables = weather.format_current({
+        "temperature_2m": 50.0,
+        "apparent_temperature": 48.2,
+        "relative_humidity_2m": 78,
+        "dew_point_2m": 43.0,
+        "wind_speed_10m": 9.0,
+        "wind_gusts_10m": 17.0,
+        "wind_direction_10m": 225,
+        "surface_pressure": 1013.2,
+        "pressure_msl": 1015.0,
+        "cloud_cover": 45,
+        "precipitation": 0.04,
+        "uv_index": 3.4,
+        "visibility": 16093.4,
+        "weather_code": 2,
+        "_units": "imperial",
+    })
+    assert variables["temp"] == "50.0°F"
+    assert variables["feels_like"] == "48.2°F"
+    assert variables["dew_point"] == "43.0°F"
+    assert variables["wind"] == "9 mph"
+    assert variables["gusts"] == "17 mph"
+    assert variables["wind_dir"] == "SW"
+    assert variables["pressure"] == "29.92 inHg"
+    assert variables["pressure_msl"] == "29.97 inHg"
+    assert variables["clouds"] == "45%"
+    assert variables["precip"] == "0.04 in"
+    assert variables["uv"] == "3.4"
+    assert variables["visibility"] == "10.0 mi"
+    assert variables["conditions"] == "Partly cloudy"
+
+
+def test_variables_from_stored_handles_both_shapes():
+    raw = {
+        "temperature_2m": 9.9, "relative_humidity_2m": 81,
+        "wind_speed_10m": 15.4, "surface_pressure": 1013.2,
+        # `visibility` exists in raw payloads too — it must not make the raw
+        # block look like an already-formatted dict.
+        "visibility": 16093.4, "weather_code": 2, "_units": "metric",
+    }
+    variables = weather.variables_from_stored(raw)
+    assert variables["temp"] == "9.9°C"
+    assert variables["humidity"] == "81%"
+    assert variables["visibility"] == "16.1 km"
+
+    formatted = {"temp": "1.0°C", "humidity": "50%"}
+    variables = weather.variables_from_stored(formatted)
+    assert variables["temp"] == "1.0°C"
+    assert variables["humidity"] == "50%"
+    assert variables["wind"] == ""
+
+    assert all(value == "" for value in weather.variables_from_stored(None).values())
+
+
 def test_get_current_variables_caches_success(monkeypatch):
     calls = []
 
-    def fake_fetch(lat, lon):
-        calls.append((lat, lon))
+    def fake_fetch(lat, lon, units):
+        calls.append((lat, lon, units))
         return {"temperature_2m": 5.0, "weather_code": 0}
 
     monkeypatch.setattr(weather, "_fetch_current", fake_fetch)
     weather._cache.clear()
 
-    variables, raw = weather.get_current_variables(50.0755, 14.4378)
+    variables, raw = weather.get_current_variables(50.0755, 14.4378, units="metric")
     assert variables["temp"] == "5.0°C"
     assert json.loads(raw)["temperature_2m"] == 5.0
+    assert json.loads(raw)["_units"] == "metric"
 
-    again, raw_again = weather.get_current_variables(50.0755, 14.4378)
+    again, raw_again = weather.get_current_variables(50.0755, 14.4378, units="metric")
     assert len(calls) == 1, "second lookup should hit the cache"
     assert again == variables and raw_again == raw
 
 
+def test_get_current_variables_caches_per_unit_system(monkeypatch):
+    calls = []
+
+    def fake_fetch(lat, lon, units):
+        calls.append(units)
+        return {"temperature_2m": 5.0, "weather_code": 0}
+
+    monkeypatch.setattr(weather, "_fetch_current", fake_fetch)
+    weather._cache.clear()
+
+    metric, _ = weather.get_current_variables(1.0, 2.0, units="metric")
+    imperial, _ = weather.get_current_variables(1.0, 2.0, units="imperial")
+    assert metric["temp"] == "5.0°C"
+    assert imperial["temp"] == "5.0°F"
+    assert calls == ["metric", "imperial"], "units must be part of the cache key"
+
+
 def test_get_current_variables_degrades_on_failure(monkeypatch):
-    def failing_fetch(lat, lon):
+    def failing_fetch(lat, lon, units):
         raise RuntimeError("network down")
 
     monkeypatch.setattr(weather, "_fetch_current", failing_fetch)
     weather._cache.clear()
 
-    variables, raw = weather.get_current_variables(10.0, 20.0)
+    variables, raw = weather.get_current_variables(10.0, 20.0, units="metric")
     assert raw is None
     assert all(value == "" for value in variables.values())
+
+
+def test_units_setting_roundtrip(isolated_db):
+    from backend.database import get_db
+
+    weather.set_units("imperial")
+    assert weather.get_units() == "imperial"
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = ?", (weather.SETTINGS_KEY,)
+        ).fetchone()
+    assert row["value"] == "imperial"
+
+    weather.set_units("metric")
+    assert weather.get_units() == "metric"
 
 
 def test_geocode_parses_results(monkeypatch):

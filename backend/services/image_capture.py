@@ -14,7 +14,9 @@ from .thumbnail_generator import generate_thumbnail
 from .sun import sunrise_sunset
 from .weather import get_current_variables
 from ..helpers.file_helpers import resolve_capture_path, make_relative, overlay_companion_path
-from ..helpers.template_vars import build_datetime_vars, SUNSETHUE_OVERLAY_VARS
+from ..helpers.template_vars import (
+    build_datetime_vars, WEATHER_OVERLAY_VARS, SUNSETHUE_OVERLAY_VARS,
+)
 from ..helpers.url_helpers import redact_url_credentials, scrub_credentials_from_text
 
 logger = logging.getLogger(__name__)
@@ -242,8 +244,7 @@ def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number
             variables.update(sunsethue_vars)
         # Defaults so a template never leaks a literal {temp}/{sunrise}/... when
         # the location is unset or a lookup failed.
-        for key in ('temp', 'humidity', 'wind', 'pressure', 'conditions',
-                    'sunrise', 'sunset', *SUNSETHUE_OVERLAY_VARS):
+        for key in (*WEATHER_OVERLAY_VARS, 'sunrise', 'sunset', *SUNSETHUE_OVERLAY_VARS):
             variables.setdefault(key, '')
         if job.get('latitude') is not None and job.get('longitude') is not None:
             try:

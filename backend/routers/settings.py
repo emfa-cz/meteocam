@@ -384,6 +384,33 @@ async def test_sunsethue(request: SunsethueTestRequest):
 
 
 # ---------------------------------------------------------------------------
+# Weather units (metric / imperial)
+# ---------------------------------------------------------------------------
+
+class WeatherSettings(BaseModel):
+    units: str = 'metric'
+
+
+@router.get("/weather", response_model=WeatherSettings)
+async def get_weather_settings():
+    """The unit system used for weather overlay variables ('metric'/'imperial')."""
+    from ..services.weather import get_units
+    return WeatherSettings(units=get_units())
+
+
+@router.put("/weather", response_model=WeatherSettings)
+async def update_weather_settings(settings: WeatherSettings):
+    """Choose the unit system stored with each new capture and shown in overlays."""
+    from ..services.weather import set_units, VALID_UNITS
+    units = (settings.units or '').strip().lower()
+    if units not in VALID_UNITS:
+        raise HTTPException(status_code=400, detail="Units must be 'metric' or 'imperial'")
+    set_units(units)
+    logger.info(f"Weather units set to {units}")
+    return WeatherSettings(units=units)
+
+
+# ---------------------------------------------------------------------------
 # Custom watermark images (used by the overlay watermark editor)
 # ---------------------------------------------------------------------------
 

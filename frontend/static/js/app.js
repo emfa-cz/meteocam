@@ -40,9 +40,18 @@ const TEMPLATE_VARS = [
     { name: 'sunrise',      ctx: 'overlay' },
     { name: 'sunset',       ctx: 'overlay' },
     { name: 'temp',         ctx: 'overlay' },
+    { name: 'feels_like',   ctx: 'overlay' },
     { name: 'humidity',     ctx: 'overlay' },
+    { name: 'dew_point',    ctx: 'overlay' },
     { name: 'wind',         ctx: 'overlay' },
+    { name: 'gusts',        ctx: 'overlay' },
+    { name: 'wind_dir',     ctx: 'overlay' },
     { name: 'pressure',     ctx: 'overlay' },
+    { name: 'pressure_msl', ctx: 'overlay' },
+    { name: 'clouds',       ctx: 'overlay' },
+    { name: 'precip',       ctx: 'overlay' },
+    { name: 'uv',           ctx: 'overlay' },
+    { name: 'visibility',   ctx: 'overlay' },
     { name: 'conditions',   ctx: 'overlay' },
     { name: 'sunrise_quality',      ctx: 'overlay' },
     { name: 'sunrise_quality_text', ctx: 'overlay' },
@@ -6902,6 +6911,8 @@ async function loadSettings() {
     loadNtfySettings();
     // Load Sunsethue forecast settings
     loadSunsethueSettings();
+    // Load weather unit system
+    loadWeatherUnits();
     // Storage guard + backup/restore
     loadStorageGuard();
     loadUsers();
@@ -6976,6 +6987,49 @@ function toggleDateFormat(format) {
     loadJobs();
     loadVideos();
     showNotification(`Date format set to ${DATE_FORMAT_LABELS[format] || format}`, 'success');
+}
+
+// Weather units (metric / imperial) — stored server-side because capture-time
+// weather is written into every snapshot with these units.
+let _weatherUnits = 'metric';
+
+async function loadWeatherUnits() {
+    try {
+        const data = await apiRequest('/settings/weather');
+        _weatherUnits = data.units === 'imperial' ? 'imperial' : 'metric';
+    } catch (error) {
+        _weatherUnits = 'metric';
+    }
+    updateWeatherUnitsButtons();
+}
+
+function updateWeatherUnitsButtons() {
+    const apply = (id, active) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.className = active ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-secondary';
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    };
+    apply('weather-units-metric', _weatherUnits === 'metric');
+    apply('weather-units-imperial', _weatherUnits === 'imperial');
+}
+
+async function saveWeatherUnits(units) {
+    if (units === _weatherUnits) return;
+    try {
+        const data = await apiRequest('/settings/weather', {
+            method: 'PUT',
+            body: { units },
+        });
+        _weatherUnits = data.units === 'imperial' ? 'imperial' : 'metric';
+        updateWeatherUnitsButtons();
+        showNotification(
+            `Weather units set to ${_weatherUnits === 'imperial' ? 'imperial (°F, mph)' : 'metric (°C, km/h)'}`,
+            'success'
+        );
+    } catch (error) {
+        showNotification(error.message || 'Failed to save weather units', 'error');
+    }
 }
 
 async function copyApiKey() {
@@ -7534,7 +7588,15 @@ async function previewWeather(latId, lonId, previewId) {
     try {
         const data = await apiRequest('/weather/current', { query: { latitude: lat, longitude: lon } });
         const w = data.weather || {};
-        box.textContent = `${w.conditions || '—'} · ${w.temp || '—'} · wind ${w.wind || '—'} · humidity ${w.humidity || '—'} · ${w.pressure || '—'}`;
+        box.textContent = [
+            w.conditions || '—',
+            `${w.temp || '—'} (feels ${w.feels_like || '—'})`,
+            `wind ${w.wind || '—'} ${w.wind_dir || ''}`.trim() + ` · gusts ${w.gusts || '—'}`,
+            `humidity ${w.humidity || '—'} · dew ${w.dew_point || '—'}`,
+            w.pressure || '—',
+            `clouds ${w.clouds || '—'} · rain ${w.precip || '—'}`,
+            `UV ${w.uv || '—'} · visibility ${w.visibility || '—'}`,
+        ].join(' · ');
     } catch (error) {
         box.textContent = 'Weather lookup failed';
     }

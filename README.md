@@ -70,8 +70,10 @@ Typical uses:
   follow sunrise/sunset instead of fixed hours — no black night frames, and the
   window shifts with the seasons automatically
 - **Weather data in overlays**: current conditions from Open-Meteo (free, no
-  API key) — temperature, humidity, wind, pressure and conditions text, stored
-  with every snapshot so videos show the weather *at capture time*
+  API key) - temperature, feels-like, humidity, dew point, wind, gusts,
+  pressure, cloud cover, precipitation, UV and visibility, stored with every
+  snapshot so videos show the weather *at capture time*. Units follow
+  **Settings > Weather Units** (metric or imperial)
 - **Sunrise/sunset quality forecasts**: optional [Sunsethue](https://sunsethue.com/dev-api)
   sunset/sunrise quality, cloud cover and label overlay variables (bring your
   own API key), stored with each snapshot like the weather
@@ -538,10 +540,19 @@ resolved at capture/build time.
 | `{sunrise}` | Sunrise time (HH:MM) — needs a job location | `04:52` | Overlay |
 | `{sunset}` | Sunset time (HH:MM) — needs a job location | `21:15` | Overlay |
 | `{temp}` | Temperature — needs a job location | `12.3°C` | Overlay |
+| `{feels_like}` | Apparent ("feels like") temperature | `10.2°C` | Overlay |
 | `{humidity}` | Relative humidity | `78%` | Overlay |
+| `{dew_point}` | Dew point temperature | `8.1°C` | Overlay |
 | `{wind}` | Wind speed | `15 km/h` | Overlay |
+| `{gusts}` | Wind gusts | `28 km/h` | Overlay |
+| `{wind_dir}` | Wind direction (compass point) | `SW` | Overlay |
 | `{pressure}` | Surface pressure | `1013 hPa` | Overlay |
+| `{pressure_msl}` | Sea-level pressure | `1015 hPa` | Overlay |
 | `{conditions}` | Weather conditions text | `Partly cloudy` | Overlay |
+| `{clouds}` | Cloud cover | `45%` | Overlay |
+| `{precip}` | Precipitation | `0.2 mm` | Overlay |
+| `{uv}` | UV index | `3.4` | Overlay |
+| `{visibility}` | Visibility | `10.0 km` | Overlay |
 | `{sunset_quality}` | Sunsethue sunset quality — needs a location and API key | `78%` | Overlay |
 | `{sunset_quality_text}` | Sunsethue sunset quality label | `Good` | Overlay |
 | `{sunset_cloud_cover}` | Sunsethue sunset cloud cover | `20%` | Overlay |
@@ -591,6 +602,12 @@ longitude — the job editor can search for a city by name). Conditions come
 from Open-Meteo and are stored with each snapshot, so overlays show the
 weather at that moment. Enable **Daylight Only** on the job to replace a fixed
 time window with the actual sunrise/sunset for that location.
+
+The weather unit system is set in **Settings > Weather Units**: metric (`°C`,
+`km/h`, `mm`, `hPa`, `km`) or imperial (`°F`, `mph`, `in`, `inHg`, `mi`).
+Open-Meteo converts temperature, wind and precipitation; pressure and
+visibility are converted locally. Units are recorded with each snapshot, so
+changing the setting later never relabels older frames.
 
 ### Sunsethue sunrise/sunset forecasts
 

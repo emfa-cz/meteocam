@@ -19,6 +19,7 @@ from ..helpers.template_vars import (
 )
 from .sun import sunrise_sunset
 from .sunsethue import format_forecast
+from .weather import variables_from_stored
 
 logger = logging.getLogger(__name__)
 
@@ -633,9 +634,7 @@ def process_frames_with_overlay(
             variables.update({key: '' for key in WEATHER_OVERLAY_VARS})
             stored = _stored_weather(capture)
             if stored:
-                variables.update({
-                    key: str(stored[key]) for key in WEATHER_OVERLAY_VARS if key in stored
-                })
+                variables.update(variables_from_stored(stored))
 
         if sun_needed:
             variables['sunrise'] = ''
