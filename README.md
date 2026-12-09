@@ -468,8 +468,10 @@ Specific Time** (e.g. `23:15`) switches the job to a wall-clock schedule:
 
 - The build time is interpreted in your configured `TZ`
 - Exactly one build per local calendar day, even across restarts
-- Each build only covers captures since the previous build, so videos stay
-  incremental
+- Each build covers exactly the preceding scheduled day (for `00:00`, that is
+  the previous midnight through the current one), regardless of how many
+  seconds late the scheduler starts; a capture exactly on a boundary belongs
+  to the earlier video
 - **Next Auto-Build** in the job sidebar shows the upcoming build moment
 - Clearing the time reverts the job to interval-based builds
 

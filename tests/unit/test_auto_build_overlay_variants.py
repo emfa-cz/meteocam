@@ -5,10 +5,11 @@
 - 'both': two videos — clean, and from the overlay-baked twins
 """
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from backend.database import get_db
 from backend.services import auto_builder
+from backend.services.retention import get_retention_cutoff
 from backend.utils import get_now, to_iso
 
 from conftest import insert_job
@@ -48,7 +49,7 @@ def _run_with_fake_processor(monkeypatch, job, now):
     def fake_process(video_id, job_dict, resolution, framerate, quality,
                      start_capture_id, end_capture_id, start_time, end_time,
                      output_path, text_overlay=None, use_snapshot_overlays=False,
-                     encoder=None):
+                     encoder=None, start_time_exclusive=False):
         calls.append({
             "video_id": video_id,
             "resolution": resolution,
@@ -56,6 +57,9 @@ def _run_with_fake_processor(monkeypatch, job, now):
             "use_snapshot_overlays": use_snapshot_overlays,
             "encoder": encoder,
             "framerate": framerate,
+            "start_time": start_time,
+            "end_time": end_time,
+            "start_time_exclusive": start_time_exclusive,
         })
         with get_db() as conn:
             conn.execute(
@@ -154,3 +158,49 @@ def test_target_seconds_computes_framerate(isolated_db, captures_base, videos_ba
     assert len(calls) == 1
     assert calls[0]["framerate"] == 4
     assert calls[0]["encoder"] == "auto"
+
+
+def test_daily_midnight_build_uses_previous_schedule_boundary_as_start(
+    isolated_db, captures_base, videos_base, monkeypatch
+):
+    """A 24h job pinned to 12:00AM renders the previous calendar-day window
+    (e.g. 9 Dec 00:00 -> 10 Dec 00:00), even if the scheduler runs a few
+    seconds late, and retention keeps that pending window intact."""
+    reference = get_now()
+    midnight = datetime(
+        reference.year, reference.month, reference.day, 0, 0, 0,
+        tzinfo=reference.tzinfo,
+    )
+    now = midnight + timedelta(seconds=7)
+    previous_midnight = midnight - timedelta(days=1)
+
+    job = _setup_job("timelapse", now)
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE jobs
+               SET auto_build_time = '00:00', auto_build_interval_hours = 24,
+                   retention_days = 3, last_auto_build_at = ?
+               WHERE id = ?""",
+            (to_iso(previous_midnight + timedelta(seconds=5)), job["id"]),
+        )
+        conn.commit()
+        job = dict(conn.execute(
+            "SELECT * FROM jobs WHERE id = ?", (job["id"],)
+        ).fetchone())
+
+    calls = _run_with_fake_processor(monkeypatch, job, now)
+
+    assert len(calls) == 1
+    assert calls[0]["start_time"] == to_iso(previous_midnight)
+    assert calls[0]["end_time"] == to_iso(midnight)
+    assert calls[0]["start_time_exclusive"] is True
+
+    with get_db() as conn:
+        updated = dict(conn.execute(
+            "SELECT * FROM jobs WHERE id = ?", (job["id"],)
+        ).fetchone())
+
+    # The next daily window starts exactly where this one ended, and the
+    # pending range is protected from the 3-day retention sweep.
+    assert updated["last_auto_build_at"] == to_iso(midnight)
+    assert get_retention_cutoff(updated, now) == to_iso(midnight)

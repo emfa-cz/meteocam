@@ -111,6 +111,31 @@ def _daily_build_datetime(reference: datetime, hhmm: str) -> datetime:
     return datetime.combine(reference.date(), parse_time_string(hhmm), tzinfo=tzinfo)
 
 
+def _get_auto_build_window(job: dict, now: datetime) -> tuple[str, str]:
+    """Return the exact capture range for the next auto-build.
+
+    Time-of-day builds are anchored to the schedule rather than to the moment
+    the scheduler happened to start: a midnight job triggered at 00:00:07
+    still renders the previous local schedule boundary up to today's boundary
+    — not an arbitrary "last 24 hours and 7 seconds" window. Interval builds
+    keep their (last build, now] range.
+    """
+    scheduled_time = job.get('auto_build_time')
+    if scheduled_time:
+        try:
+            end = _daily_build_datetime(now, scheduled_time)
+        except (ValueError, IndexError):
+            logger.warning(
+                f"Job {job.get('id')}: invalid auto_build_time '{scheduled_time}', "
+                f"falling back to the build interval"
+            )
+        else:
+            return to_iso(end - timedelta(days=1)), to_iso(end)
+
+    last_build = job.get('last_auto_build_at')
+    return last_build, to_iso(now)
+
+
 def get_next_auto_build_at(job: dict) -> Optional[str]:
     """Calculate the next auto-build time for a job. Returns ISO string or None."""
     if not job.get('auto_build_enabled') or not job.get('last_auto_build_at'):
@@ -143,25 +168,27 @@ def _run_auto_build(job: dict, now: datetime):
     job_id = job['id']
     job_name = job['name']
     success = False
+    end_time = to_iso(now)
 
     try:
         logger.info(f"Auto-build starting for job {job_id} ({job_name})")
 
-        last_build = job.get('last_auto_build_at')
-        start_time = last_build if last_build else None
+        start_time, end_time = _get_auto_build_window(job, now)
 
-        # Check if there are captures in this range
+        # Use the same half-open range as process_video: captures exactly on
+        # the start boundary belong to the previous build, not this one.
         with get_db() as conn:
             cursor = conn.cursor()
             if start_time:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM captures WHERE job_id = ? AND captured_at > ?",
-                    (job_id, start_time)
+                    "SELECT COUNT(*) FROM captures "
+                    "WHERE job_id = ? AND captured_at > ? AND captured_at <= ?",
+                    (job_id, start_time, end_time)
                 )
             else:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM captures WHERE job_id = ?",
-                    (job_id,)
+                    "SELECT COUNT(*) FROM captures WHERE job_id = ? AND captured_at <= ?",
+                    (job_id, end_time)
                 )
             count = cursor.fetchone()[0]
 
@@ -223,7 +250,7 @@ def _run_auto_build(job: dict, now: datetime):
                     framerate,
                     job.get('auto_build_quality', 'medium'),
                     start_time,
-                    now_str,
+                    end_time,
                     now_str
                 ))
                 video_id = cursor.lastrowid
@@ -249,7 +276,8 @@ def _run_auto_build(job: dict, now: datetime):
                 start_capture_id=None,
                 end_capture_id=None,
                 start_time=start_time,
-                end_time=now_str,
+                end_time=end_time,
+                start_time_exclusive=True,
                 output_path=output_path,
                 text_overlay=variant_overlay,
                 use_snapshot_overlays=use_snapshot_overlays,
@@ -284,5 +312,5 @@ def _run_auto_build(job: dict, now: datetime):
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE jobs SET auto_build_in_progress = 0, last_auto_build_at = ? WHERE id = ?",
-                (to_iso(now), job_id)
+                (end_time, job_id)
             )

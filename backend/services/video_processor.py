@@ -79,7 +79,8 @@ def process_video(
     output_path: str,
     text_overlay: Optional[Dict[str, Any]] = None,
     use_snapshot_overlays: bool = False,
-    encoder: Optional[str] = None
+    encoder: Optional[str] = None,
+    start_time_exclusive: bool = False
 ):
     """
     Process a timelapse video from captured images
@@ -101,6 +102,9 @@ def process_video(
             instead of applying `text_overlay` during this build.
         encoder: ffmpeg encoder to use ('auto' picks the best available
             hardware encoder, falling back to software x264).
+        start_time_exclusive: Treat start_time as an open lower bound. Scheduled
+            builds use this so a capture exactly on a schedule boundary belongs
+            to exactly one video (the previous one).
     """
     try:
         logger.info(f"Starting video processing for video_id={video_id}")
@@ -116,7 +120,7 @@ def process_video(
             
             # Prefer time-based filtering over ID-based filtering
             if start_time:
-                query += " AND captured_at >= ?"
+                query += " AND captured_at > ?" if start_time_exclusive else " AND captured_at >= ?"
                 params.append(start_time)
             elif start_capture_id:
                 query += " AND id >= ?"
