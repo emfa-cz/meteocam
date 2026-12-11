@@ -204,3 +204,41 @@ def test_daily_midnight_build_uses_previous_schedule_boundary_as_start(
     # pending range is protected from the 3-day retention sweep.
     assert updated["last_auto_build_at"] == to_iso(midnight)
     assert get_retention_cutoff(updated, now) == to_iso(midnight)
+
+    rows = _video_rows(job["id"])
+    assert rows[0]["name"] == f"Test Job_auto_{previous_midnight:%Y%m%d}"
+
+
+def test_auto_build_name_uses_capture_date_range_for_mixed_days(
+    isolated_db, captures_base, videos_base, monkeypatch
+):
+    """Neither the render date nor the day with more frames wins: a build
+    containing captures from multiple local days is named with their range."""
+    now = get_now().replace(hour=12, minute=0, second=0, microsecond=0)
+    first_day = now - timedelta(days=2)
+    last_day = now - timedelta(days=1)
+
+    job = _setup_job("timelapse", now)
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE jobs SET last_auto_build_at = ? WHERE id = ?",
+            (to_iso(now - timedelta(days=3)), job["id"]),
+        )
+        conn.execute(
+            "UPDATE captures SET captured_at = ? WHERE job_id = ?",
+            (to_iso(first_day.replace(hour=10)), job["id"]),
+        )
+        conn.execute(
+            "INSERT INTO captures (job_id, file_path, file_size, captured_at) VALUES (?, ?, 1, ?)",
+            (job["id"], "1_overlayjob/b.jpg", to_iso(last_day.replace(hour=11))),
+        )
+        conn.commit()
+        job = dict(conn.execute(
+            "SELECT * FROM jobs WHERE id = ?", (job["id"],)
+        ).fetchone())
+
+    _run_with_fake_processor(monkeypatch, job, now)
+
+    rows = _video_rows(job["id"])
+    expected_dates = f"{first_day:%Y%m%d}-{last_day:%Y%m%d}"
+    assert rows[0]["name"] == f"Test Job_auto_{expected_dates}"

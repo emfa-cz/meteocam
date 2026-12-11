@@ -461,6 +461,9 @@ Ideal for yearly comparisons and long-duration monitoring.
 ## Automated Builds and Snapshot Retention
 
 Both features are per-job and designed to keep long-running jobs hands-off.
+Automatic videos are named after the local calendar day of their captures, not
+the render time: `Job_auto_20261210` for one day, or an inclusive range such as
+`Job_auto_20261209-20261210` when the selected captures span multiple days.
 
 ### Build at a Specific Time
 

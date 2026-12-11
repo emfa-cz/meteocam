@@ -136,6 +136,18 @@ def _get_auto_build_window(job: dict, now: datetime) -> tuple[str, str]:
     return last_build, to_iso(now)
 
 
+def _capture_date_label(first_capture_at: str, last_capture_at: str) -> str:
+    """Name a build after the local calendar day(s) of its actual captures.
+
+    A single-day build uses YYYYMMDD. Builds spanning multiple days use an
+    inclusive YYYYMMDD-YYYYMMDD range instead of favouring either day's frame
+    count or using the render date.
+    """
+    first_date = parse_iso(first_capture_at).strftime("%Y%m%d")
+    last_date = parse_iso(last_capture_at).strftime("%Y%m%d")
+    return first_date if first_date == last_date else f"{first_date}-{last_date}"
+
+
 def get_next_auto_build_at(job: dict) -> Optional[str]:
     """Calculate the next auto-build time for a job. Returns ISO string or None."""
     if not job.get('auto_build_enabled') or not job.get('last_auto_build_at'):
@@ -176,21 +188,23 @@ def _run_auto_build(job: dict, now: datetime):
         start_time, end_time = _get_auto_build_window(job, now)
 
         # Use the same half-open range as process_video: captures exactly on
-        # the start boundary belong to the previous build, not this one.
+        # the start boundary belong to the previous build, not this one. Keep
+        # the actual first/last capture dates for a render-time-independent name.
         with get_db() as conn:
             cursor = conn.cursor()
             if start_time:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM captures "
+                    "SELECT COUNT(*), MIN(captured_at), MAX(captured_at) FROM captures "
                     "WHERE job_id = ? AND captured_at > ? AND captured_at <= ?",
                     (job_id, start_time, end_time)
                 )
             else:
                 cursor.execute(
-                    "SELECT COUNT(*) FROM captures WHERE job_id = ? AND captured_at <= ?",
+                    "SELECT COUNT(*), MIN(captured_at), MAX(captured_at) FROM captures "
+                    "WHERE job_id = ? AND captured_at <= ?",
                     (job_id, end_time)
                 )
-            count = cursor.fetchone()[0]
+            count, first_capture_at, last_capture_at = cursor.fetchone()
 
         if count == 0:
             logger.info(f"Auto-build skipped for job {job_id} ({job_name}): no new captures")
@@ -207,7 +221,7 @@ def _run_auto_build(job: dict, now: datetime):
                 f"target -> {framerate} fps"
             )
 
-        date_str = now.strftime("%Y%m%d_%H%M%S")
+        date_str = _capture_date_label(first_capture_at, last_capture_at)
         sanitized_name = re.sub(r'[^\w\s-]', '', job_name).strip()
 
         from .import_service import get_timelapses_path
