@@ -71,9 +71,9 @@ Typical uses:
   window shifts with the seasons automatically
 - **Weather data in overlays**: current conditions from Open-Meteo (free, no
   API key) - temperature, feels-like, humidity, dew point, wind, gusts,
-  pressure, cloud cover, precipitation, UV and visibility, stored with every
-  snapshot so videos show the weather *at capture time*. Units follow
-  **Settings > Weather Units** (metric or imperial)
+  pressure, cloud cover, estimated cloud base, precipitation, UV and
+  visibility, stored with every snapshot so videos show the weather *at capture
+  time*. Units follow **Settings > Weather Units** (metric or imperial)
 - **Sunrise/sunset quality forecasts**: optional [Sunsethue](https://sunsethue.com/dev-api)
   sunset/sunrise quality, cloud cover and label overlay variables (bring your
   own API key), stored with each snapshot like the weather
@@ -553,6 +553,7 @@ resolved at capture/build time.
 | `{pressure_msl}` | Sea-level pressure | `1015 hPa` | Overlay |
 | `{conditions}` | Weather conditions text | `Partly cloudy` | Overlay |
 | `{clouds}` | Cloud cover | `45%` | Overlay |
+| `{cloud_base}` | Estimated cloud base above ground | `525 m` | Overlay |
 | `{precip}` | Precipitation | `0.2 mm` | Overlay |
 | `{uv}` | UV index | `3.4` | Overlay |
 | `{visibility}` | Visibility | `10.0 km` | Overlay |
@@ -607,10 +608,13 @@ weather at that moment. Enable **Daylight Only** on the job to replace a fixed
 time window with the actual sunrise/sunset for that location.
 
 The weather unit system is set in **Settings > Weather Units**: metric (`°C`,
-`km/h`, `mm`, `hPa`, `km`) or imperial (`°F`, `mph`, `in`, `inHg`, `mi`).
-Open-Meteo converts temperature, wind and precipitation; pressure and
-visibility are converted locally. Units are recorded with each snapshot, so
-changing the setting later never relabels older frames.
+`km/h`, `mm`, `hPa`, `km`, `m`) or imperial (`°F`, `mph`, `in`, `inHg`, `mi`,
+`ft`). Open-Meteo converts temperature, wind and precipitation; pressure and
+visibility are converted locally. `{cloud_base}` is estimated locally from the
+temperature/dew-point spread (125 m per °C) and is most representative of
+convective clouds, not an observed ceiling for every cloud type. Units are
+recorded with each snapshot, so changing the setting later never relabels older
+frames.
 
 ### Sunsethue sunrise/sunset forecasts
 

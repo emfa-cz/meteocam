@@ -49,6 +49,7 @@ const TEMPLATE_VARS = [
     { name: 'pressure',     ctx: 'overlay' },
     { name: 'pressure_msl', ctx: 'overlay' },
     { name: 'clouds',       ctx: 'overlay' },
+    { name: 'cloud_base',   ctx: 'overlay' },
     { name: 'precip',       ctx: 'overlay' },
     { name: 'uv',           ctx: 'overlay' },
     { name: 'visibility',   ctx: 'overlay' },
@@ -7627,7 +7628,7 @@ async function previewWeather(latId, lonId, previewId) {
             `wind ${w.wind || '—'} ${w.wind_dir || ''}`.trim() + ` · gusts ${w.gusts || '—'}`,
             `humidity ${w.humidity || '—'} · dew ${w.dew_point || '—'}`,
             w.pressure || '—',
-            `clouds ${w.clouds || '—'} · rain ${w.precip || '—'}`,
+            `clouds ${w.clouds || '—'} · cloud base ${w.cloud_base || '—'} (estimated) · rain ${w.precip || '—'}`,
             `UV ${w.uv || '—'} · visibility ${w.visibility || '—'}`,
         ].join(' · ');
     } catch (error) {

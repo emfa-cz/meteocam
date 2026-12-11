@@ -9,8 +9,9 @@ few minutes so a fast-capturing job doesn't hammer the API.
 
 The displayed unit system is a global setting (`weather_units`, metric by
 default). Open-Meteo converts temperatures, wind speeds and precipitation for
-us; pressure and visibility are converted here. Every stored capture records
-the units it was fetched in, so switching units never relabels older frames.
+us; pressure and visibility are converted here. Cloud base is estimated from
+the temperature/dew-point spread. Every stored capture records the units it
+was fetched in, so switching units never relabels older frames.
 """
 import json
 import logging
@@ -220,6 +221,23 @@ def _visibility_text(value: Optional[float], units: str) -> str:
     return f"{value / 1000.0:.1f} km"
 
 
+def _cloud_base_text(
+    temperature: Optional[float], dew_point: Optional[float], units: str,
+) -> str:
+    """Estimated convective cloud base above ground level.
+
+    The standard lapse-rate approximation uses 125 metres per °C of
+    temperature/dew-point spread, or 1,000 feet per 4.4 °F. It is an estimate,
+    not the observed base of stratiform, frontal or orographic clouds.
+    """
+    if temperature is None or dew_point is None:
+        return ""
+    spread = max(0.0, temperature - dew_point)
+    if units == UNITS_IMPERIAL:
+        return f"{spread / 4.4 * 1000.0:.0f} ft"
+    return f"{spread * 125.0:.0f} m"
+
+
 EMPTY_WEATHER_VARS: Dict[str, str] = {key: "" for key in WEATHER_OVERLAY_VARS}
 
 # Raw Open-Meteo fields whose names cannot collide with formatted overlay
@@ -268,6 +286,9 @@ def format_current(current: dict, units: Optional[str] = None) -> Dict[str, str]
         "pressure": _pressure_text(_num(current, "surface_pressure"), units),
         "pressure_msl": _pressure_text(_num(current, "pressure_msl"), units),
         "clouds": f"{clouds:.0f}%" if clouds is not None else "",
+        "cloud_base": _cloud_base_text(
+            _num(current, "temperature_2m"), _num(current, "dew_point_2m"), units,
+        ),
         "precip": (
             f"{precip:.{precip_decimals}f} {precip_unit}" if precip is not None else ""
         ),

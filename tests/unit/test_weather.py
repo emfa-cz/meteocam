@@ -71,10 +71,28 @@ def test_format_current_imperial():
     assert variables["pressure"] == "29.92 inHg"
     assert variables["pressure_msl"] == "29.97 inHg"
     assert variables["clouds"] == "45%"
+    assert variables["cloud_base"] == "1591 ft"
     assert variables["precip"] == "0.04 in"
     assert variables["uv"] == "3.4"
     assert variables["visibility"] == "10.0 mi"
     assert variables["conditions"] == "Partly cloudy"
+
+
+def test_cloud_base_estimate_and_missing_values():
+    metric = weather.format_current({
+        "temperature_2m": 12.3, "dew_point_2m": 8.1, "_units": "metric",
+    })
+    assert metric["cloud_base"] == "525 m"
+
+    imperial = weather.format_current({
+        "temperature_2m": 50.0, "dew_point_2m": 43.0, "_units": "imperial",
+    })
+    assert imperial["cloud_base"] == "1591 ft"
+
+    assert weather.format_current({"temperature_2m": 12.3})["cloud_base"] == ""
+    assert weather.format_current({"dew_point_2m": 8.1})["cloud_base"] == ""
+    saturated = weather.format_current({"temperature_2m": 8.0, "dew_point_2m": 9.0})
+    assert saturated["cloud_base"] == "0 m"
 
 
 def test_variables_from_stored_handles_both_shapes():
@@ -98,9 +116,12 @@ def test_variables_from_stored_handles_both_shapes():
 
     # Newer variables must also work when a sparse formatted snapshot has none
     # of the original marker fields (temp/humidity/wind/pressure/conditions).
-    variables = weather.variables_from_stored({"gusts": "28 km/h", "wind_dir": "SW"})
+    variables = weather.variables_from_stored({
+        "gusts": "28 km/h", "wind_dir": "SW", "cloud_base": "525 m",
+    })
     assert variables["gusts"] == "28 km/h"
     assert variables["wind_dir"] == "SW"
+    assert variables["cloud_base"] == "525 m"
     assert variables["temp"] == ""
 
     # pressure_msl and visibility exist in both raw and formatted payloads.

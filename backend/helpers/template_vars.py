@@ -41,6 +41,7 @@ TEMPLATE_VARS = [
     ('pressure',     'Surface pressure, e.g. 1013 hPa',    'overlay'),
     ('pressure_msl', 'Sea-level pressure, e.g. 1015 hPa',  'overlay'),
     ('clouds',       'Cloud cover, e.g. 45%',              'overlay'),
+    ('cloud_base',   'Estimated cloud base above ground, e.g. 525 m', 'overlay'),
     ('precip',       'Precipitation, e.g. 0.2 mm',         'overlay'),
     ('uv',           'UV index, e.g. 3.4',                 'overlay'),
     ('visibility',   'Visibility, e.g. 10.0 km',           'overlay'),
@@ -63,7 +64,7 @@ DYNAMIC_OVERLAY_VARS = [
     'day', 'hour', 'minute', 'second', 'frame', 'total_frames',
     'sunrise', 'sunset',
     'temp', 'feels_like', 'humidity', 'dew_point', 'wind', 'gusts', 'wind_dir',
-    'pressure', 'pressure_msl', 'clouds', 'precip', 'uv', 'visibility',
+    'pressure', 'pressure_msl', 'clouds', 'cloud_base', 'precip', 'uv', 'visibility',
     'conditions',
     'sunrise_quality', 'sunrise_quality_text', 'sunrise_cloud_cover',
     'sunset_quality', 'sunset_quality_text', 'sunset_cloud_cover',
@@ -72,7 +73,7 @@ DYNAMIC_OVERLAY_VARS = [
 # Subsets used to avoid needless lookups when a template doesn't use them
 WEATHER_OVERLAY_VARS = [
     'temp', 'feels_like', 'humidity', 'dew_point', 'wind', 'gusts', 'wind_dir',
-    'pressure', 'pressure_msl', 'clouds', 'precip', 'uv', 'visibility',
+    'pressure', 'pressure_msl', 'clouds', 'cloud_base', 'precip', 'uv', 'visibility',
     'conditions',
 ]
 SUN_OVERLAY_VARS = ['sunrise', 'sunset']

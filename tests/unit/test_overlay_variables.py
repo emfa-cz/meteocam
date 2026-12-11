@@ -47,6 +47,7 @@ def _assert_complete_variables(variables):
     assert variables["wind_dir"] == "SW"
     assert variables["temp"] == "12.3°C"
     assert variables["visibility"] == "10.0 km"
+    assert variables["cloud_base"] == "525 m"
     assert variables["sunrise_quality"] == "45%"
     assert variables["sunset_quality"] == "78%"
     assert all(variables[name] != "" for name in ALL_NAMES)
@@ -68,6 +69,7 @@ def test_metric_weather_variable_set_is_complete():
         "pressure": "1013 hPa",
         "pressure_msl": "1015 hPa",
         "clouds": "45%",
+        "cloud_base": "525 m",
         "precip": "0.2 mm",
         "uv": "3.4",
         "visibility": "10.0 km",
@@ -95,6 +97,7 @@ def test_zero_weather_values_are_not_dropped():
     assert variables["gusts"] == "0 km/h"
     assert variables["wind_dir"] == "N"
     assert variables["precip"] == "0.0 mm"
+    assert variables["cloud_base"] == "0 m"
     assert variables["conditions"] == "Clear"
     assert all(value != "" for value in variables.values())
 
