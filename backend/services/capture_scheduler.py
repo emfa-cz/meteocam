@@ -390,16 +390,20 @@ class CaptureScheduler:
         job_id = job['id']
         threshold = job.get('warning_threshold', 3) or 3
         was_in_warning = False
+        captured = False  # set by capture_image(); False for an unchanged static image
         
         try:
             logger.debug(f"Attempting capture for job {job_id}: {job['name']}")
-            success, error_message = capture_image(job)
+            success, error_message, captured = capture_image(job)
             
             if success:
                 prev_failures = self.failure_counts.get(job_id, 0)
                 self.failure_counts[job_id] = 0
-                self.stale_notified.discard(job_id)  # re-arm the stale alert
-                logger.debug(f"Successfully captured image for job {job_id}: {job['name']}")
+                if captured:
+                    self.stale_notified.discard(job_id)  # re-arm the stale alert
+                    logger.debug(f"Successfully captured image for job {job_id}: {job['name']}")
+                else:
+                    logger.debug(f"Static image unchanged for job {job_id}: {job['name']}")
                 was_in_warning = prev_failures >= threshold
             else:
                 self.failure_counts[job_id] = self.failure_counts.get(job_id, 0) + 1
@@ -448,12 +452,14 @@ class CaptureScheduler:
                 if row:
                     job = dict_from_row(row)
                     
-                    # Update last_captured_at to the capture time
-                    cursor.execute(
-                        "UPDATE jobs SET last_captured_at = ? WHERE id = ?",
-                        (to_iso(capture_time), job_id)
-                    )
-                    job['last_captured_at'] = to_iso(capture_time)
+                    # Only advance last_captured_at when a snapshot was actually
+                    # written — an unchanged static image is not a new capture.
+                    if captured:
+                        cursor.execute(
+                            "UPDATE jobs SET last_captured_at = ? WHERE id = ?",
+                            (to_iso(capture_time), job_id)
+                        )
+                        job['last_captured_at'] = to_iso(capture_time)
                     
                     # Calculate next state (no pending capture now - we just captured)
                     new_status, next_capture, reason = calculate_job_state(job, capture_time, pending_capture_time=None)

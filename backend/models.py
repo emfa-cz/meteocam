@@ -47,6 +47,8 @@ class JobCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     url: str = Field(..., max_length=2048, description="HTTP/RTSP stream URL or /dev/video* device path")
     stream_type: StreamType
+    source_mode: str = Field(default="auto", pattern=r"^(auto|stream|image)$",
+                             description="HTTP source kind: 'auto' detects once, 'stream' captures every interval, 'image' stores only when the remote image changes")
     start_datetime: datetime
     end_datetime: Optional[datetime] = None
     interval_seconds: float = Field(..., ge=0.1, description="Capture interval in seconds (minimum 0.1)")
@@ -153,6 +155,8 @@ class JobUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     url: Optional[str] = Field(None, max_length=2048)
     stream_type: Optional[StreamType] = None
+    source_mode: Optional[str] = Field(None, pattern=r"^(auto|stream|image)$",
+                                      description="HTTP source kind: 'auto', 'stream' or 'image'")
     start_datetime: Optional[datetime] = None
     end_datetime: Optional[datetime] = None
     interval_seconds: Optional[float] = Field(None, ge=0.1)
@@ -221,6 +225,8 @@ class JobResponse(BaseModel):
     name: str
     url: str
     stream_type: str
+    source_mode: str = "auto"
+    detected_source_mode: Optional[str] = None
     start_datetime: str
     end_datetime: Optional[str]
     interval_seconds: float
@@ -388,6 +394,9 @@ class TestUrlResponse(BaseModel):
     image_size: Optional[int] = None
     source_width: Optional[int] = None
     source_height: Optional[int] = None
+    # For HTTP sources: whether the URL looks like a periodically-updated
+    # static image or a live stream (MJPEG/video). None when unknown or N/A.
+    source_mode: Optional[str] = None
 
 
 class DeviceInfo(BaseModel):

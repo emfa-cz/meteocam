@@ -4,6 +4,11 @@ Image capture service - handles capturing images from HTTP and RTSP streams
 import subprocess
 import os
 import re
+import base64
+import hashlib
+import tempfile
+import urllib.request
+import urllib.error
 from typing import Dict, Any, Optional
 import logging
 
@@ -43,15 +48,19 @@ def _build_ffmpeg_filters(quality: str = 'maximum', resolution: str = 'native') 
     return flags
 
 
-def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
+def capture_image(job: Dict[str, Any], force: bool = False) -> tuple[bool, Optional[str], bool]:
     """
-    Capture an image from a video stream
-    
+    Capture an image from a video stream or a periodically-updated static image.
+
     Args:
         job: Job dictionary with capture configuration
-        
+        force: When True, always store a snapshot even when a static-image
+               source has not changed (used by manual capture).
+
     Returns:
-        tuple: (success: bool, error_message: Optional[str])
+        tuple: (success, error_message, captured) where ``captured`` is False
+               only when a static-image source returned the same image as the
+               last stored snapshot — in that case no file or DB row is written.
     """
     try:
         # Get current capture count
@@ -94,19 +103,31 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
         )
         output_path = os.path.join(date_path, filename)
         
-        # Ensure directory exists
-        os.makedirs(date_path, exist_ok=True)
-        
-        # Capture based on stream type
+        # Capture based on stream type. The output directory is created lazily
+        # right before a frame is written: an unchanged static image must not
+        # leave empty per-hour directories behind.
         quality = job.get('capture_quality', 'maximum') or 'maximum'
         resolution = job.get('capture_resolution', 'native') or 'native'
+        changed = True  # False only for an unchanged static image
         if job['stream_type'] == 'device':
+            os.makedirs(date_path, exist_ok=True)
             success, error_msg = _capture_device(job['url'], output_path, quality, resolution)
         elif job['stream_type'] == 'rtsp':
+            os.makedirs(date_path, exist_ok=True)
             success, error_msg = _capture_rtsp(job['url'], output_path, quality, resolution)
-        else:  # http
+        elif _resolve_http_source_mode(job) == 'image':
+            success, error_msg, changed = _capture_static_image(
+                job, output_path, quality, resolution, force)
+        else:  # http live stream
+            os.makedirs(date_path, exist_ok=True)
             success, error_msg = _capture_http(job['url'], output_path, quality, resolution)
-        
+
+        if success and not changed:
+            # The remote image is identical to the last snapshot: record that
+            # the check succeeded without creating a duplicate capture.
+            logger.debug(f"Static image unchanged for job {job['id']}; no snapshot stored")
+            return True, None, False
+
         if success and os.path.exists(output_path):
             # Optionally burn the text overlay into the capture itself before
             # the size/thumbnail/DB work, so 'snapshots' mode stores (and
@@ -161,13 +182,13 @@ def capture_image(job: Dict[str, Any]) -> tuple[bool, Optional[str]]:
                 """, (file_size, to_iso(get_now()), job['id']))
             
             logger.info(f"Captured image for job '{job['name']}' (ID: {job['id']}): {filename}")
-            return True, None
+            return True, None, True
         
-        return False, error_msg or "Unknown capture error"
+        return False, error_msg or "Unknown capture error", False
         
     except Exception as e:
         logger.error(f"Error capturing image for job {job['id']}: {e}")
-        return False, f"Exception: {str(e)}"
+        return False, f"Exception: {str(e)}", False
 
 
 def _fetch_weather_for_job(job: Dict[str, Any]) -> tuple:
@@ -262,6 +283,168 @@ def _maybe_bake_overlay(job: Dict[str, Any], output_path: str, now, frame_number
         logger.info(f"Baked overlay into capture ({target}): {output or output_path}")
     except Exception as e:
         logger.warning(f"Failed to bake overlay into {output_path}: {e}")
+
+
+def _resolve_http_source_mode(job: Dict[str, Any]) -> str:
+    """Resolve an HTTP job's effective source kind: 'image' or 'stream'.
+
+    Honors an explicit user choice; for 'auto' it runs a one-time detection and
+    persists the result so later captures skip the probe. An undecidable source
+    falls back to 'stream' (the original behaviour) and is re-probed later.
+    """
+    mode = (job.get('source_mode') or 'auto').lower()
+    if mode in ('image', 'stream'):
+        return mode
+
+    detected = job.get('detected_source_mode')
+    if not detected:
+        try:
+            from .url_tester import detect_http_source_mode
+            detected = detect_http_source_mode(job['url'])
+        except Exception as e:
+            logger.debug(f"Source detection failed for job {job.get('id')}: {e}")
+            detected = None
+        if detected:
+            _persist_detected_source_mode(job['id'], detected)
+        else:
+            return 'stream'
+    return detected
+
+
+def _persist_detected_source_mode(job_id: int, mode: str) -> None:
+    """Persist the one-time auto-detection result for an HTTP job."""
+    try:
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE jobs SET detected_source_mode = ?, updated_at = ? WHERE id = ?",
+                (mode, to_iso(get_now()), job_id),
+            )
+    except Exception as e:
+        logger.debug(f"Could not persist detected source mode for job {job_id}: {e}")
+
+
+def _store_image_state(job_id: int, etag: Optional[str], last_modified: Optional[str],
+                       digest: str) -> None:
+    """Remember the HTTP validators + content hash of the last stored snapshot."""
+    try:
+        with get_db() as conn:
+            conn.cursor().execute(
+                "UPDATE jobs SET image_etag = ?, image_last_modified = ?, image_hash = ? WHERE id = ?",
+                (etag, last_modified, digest, job_id),
+            )
+    except Exception as e:
+        logger.debug(f"Could not store image state for job {job_id}: {e}")
+
+
+def _fetch_remote_image(url: str, etag: Optional[str], last_modified: Optional[str]):
+    """GET a remote image, honoring conditional headers.
+
+    Returns ``(not_modified, body, etag, last_modified, content_type)``. Raises
+    on network errors; the caller redacts and formats the message.
+    """
+    headers = {'User-Agent': 'Meteocam'}
+    request_url = url
+    try:
+        from urllib.parse import urlsplit, urlunsplit, unquote
+        parts = urlsplit(url)
+        if parts.username is not None:
+            pwd = unquote(parts.password) if parts.password else ''
+            token = base64.b64encode(f"{unquote(parts.username)}:{pwd}".encode()).decode()
+            headers['Authorization'] = f'Basic {token}'
+            netloc = parts.hostname or ''
+            if parts.port:
+                netloc = f"{netloc}:{parts.port}"
+            request_url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:
+        request_url = url
+
+    if etag:
+        headers['If-None-Match'] = etag
+    if last_modified:
+        headers['If-Modified-Since'] = last_modified
+
+    req = urllib.request.Request(request_url, headers=headers, method='GET')
+    try:
+        resp = urllib.request.urlopen(req, timeout=config.FFMPEG_TIMEOUT)
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            # Server confirms the image is unchanged.
+            return True, None, etag, last_modified, None
+        raise
+    with resp:
+        body = resp.read()
+        return (False, body, resp.headers.get('ETag'),
+                resp.headers.get('Last-Modified'), resp.headers.get('Content-Type'))
+
+
+def _capture_static_image(job: Dict[str, Any], output_path: str, quality: str,
+                          resolution: str, force: bool) -> tuple[bool, Optional[str], bool]:
+    """Fetch a static image and store it only when it changed.
+
+    Returns ``(success, error_message, changed)``. ``changed`` is False when the
+    remote bytes match the last stored snapshot, so callers can skip all
+    downstream work (thumbnail, DB row, counters).
+    """
+    url = job['url']
+    # Conditional headers are skipped for a forced capture so the server always
+    # returns the (possibly identical) body.
+    etag = None if force else job.get('image_etag')
+    last_modified = None if force else job.get('image_last_modified')
+
+    try:
+        not_modified, body, new_etag, new_lm, _ctype = _fetch_remote_image(url, etag, last_modified)
+    except Exception as e:
+        msg = scrub_credentials_from_text(str(e), url)
+        logger.error(f"Static image fetch failed for job {job.get('id')}: {msg}")
+        return False, f"HTTP Error: {msg[:120]}", False
+
+    if not_modified:
+        return True, None, False
+
+    digest = hashlib.sha256(body or b'').hexdigest()
+    if not force and job.get('image_hash') and digest == job['image_hash']:
+        # Identical bytes even though the server skipped the conditional reply:
+        # refresh the validators, but don't store a duplicate.
+        _store_image_state(job['id'], new_etag, new_lm, digest)
+        return True, None, False
+
+    is_jpeg = (body or b'').startswith(b'\xff\xd8\xff')
+    tmp_path = None
+    try:
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        if is_jpeg and quality == 'maximum' and (not resolution or resolution == 'native'):
+            # No transform requested and the source is already JPEG: keep the
+            # downloaded bytes verbatim to avoid needless generation loss.
+            with open(output_path, 'wb') as f:
+                f.write(body or b'')
+        else:
+            with tempfile.NamedTemporaryFile(suffix='.src', delete=False) as tmp:
+                tmp.write(body or b'')
+                tmp_path = tmp.name
+            cmd = [
+                'ffmpeg', '-loglevel', 'error',
+                '-i', tmp_path,
+                '-frames:v', '1',
+                *_build_ffmpeg_filters(quality, resolution),
+                '-y', output_path,
+            ]
+            result = subprocess.run(cmd, capture_output=True,
+                                    timeout=config.FFMPEG_TIMEOUT, check=False)
+            if result.returncode != 0:
+                logger.error(f"Static image post-processing failed for job {job.get('id')}")
+                return False, "HTTP Error: could not process the downloaded image", False
+    except Exception as e:
+        logger.error(f"Static image store failed for job {job.get('id')}: {str(e)}")
+        return False, f"HTTP Error: {str(e)[:120]}", False
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    _store_image_state(job['id'], new_etag, new_lm, digest)
+    return True, None, True
 
 
 def _capture_rtsp(url: str, output_path: str, quality: str = 'maximum', resolution: str = 'native') -> tuple[bool, Optional[str]]:

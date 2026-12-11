@@ -79,6 +79,9 @@ Typical uses:
   own API key), stored with each snapshot like the weather
 - Supports **RTSP/RTSPS** streams, **HTTP/HTTPS** image endpoints, and local
   **USB / Raspberry Pi cameras**
+- **Static-image detection** — HTTP snapshot URLs that update on a schedule are
+  auto-detected (or chosen manually), and a snapshot is stored only when the
+  remote image actually changes, so identical frames are never saved twice
 - Per-job capture quality, resolution (native or preset sizes) and file naming
   patterns with template variables
 - Consecutive-failure tracking with warning/recovery notifications
@@ -353,6 +356,40 @@ RTSP is used by most security cameras and NVRs; HTTP/HTTPS works for image
 endpoints, webcam snapshots, weather maps, or any URL that returns an image.
 When creating a job, use the **Test URL** button to verify the source is
 reachable and preview what will be captured.
+
+#### Static Images (snapshots that update on a schedule)
+
+Some HTTP endpoints are not a live stream but a single image that a remote
+server replaces periodically (a webcam snapshot URL, a weather map, …). For
+those, Meteocam can store a snapshot **only when the remote image actually
+changes**, instead of saving an identical frame on every interval.
+
+Set **HTTP Source** to:
+
+- **Auto-detect** (default) — the server is probed once and the result is
+  remembered. A `multipart/x-mixed-replace` or `video/*` response is treated
+  as a live stream; an `image/*` response (or a body that begins with a known
+  image signature) as a static image.
+- **Live stream** — always capture one frame per interval (the original
+  behaviour), for MJPEG/HTTP video sources.
+- **Static image** — force change detection for a source the auto-probe
+  misidentified.
+
+With a static image, the job's **Capture Interval** becomes the
+**change-check interval**: Meteocam fetches the URL on that cadence and stores
+a snapshot whenever the bytes differ from the last one. Conditional HTTP
+requests (`ETag` / `Last-Modified`) are used first; when a server has no
+validators the downloaded body is compared by SHA-256 hash, so an unchanged
+image is never saved twice. A manual capture always stores a snapshot, even if
+the image is unchanged.
+
+Because detection happens on a poll, there is no push notification: a snapshot
+appears at most about **1.5× the check interval** after the remote update
+(the scheduler wakes up on a cadence of half the interval). To follow an image
+that changes every 10 minutes within ~10 s, set the Capture Interval to ~5 s.
+This assumes the remote server actually changes the bytes (or its validators)
+on each update; a check interval much longer than the remote update cadence can
+miss intermediate frames or drift.
 
 ### Local Cameras
 

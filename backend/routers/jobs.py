@@ -160,10 +160,10 @@ async def create_job(job: JobCreate):
                 auto_build_encoder, auto_build_target_seconds, storage_quota_mb,
                 capture_quality, capture_resolution, retention_days,
                 latitude, longitude, daylight_only, stale_alert_minutes,
-                source_width, source_height,
+                source_width, source_height, source_mode,
                 last_auto_build_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             job.name, job.url, job.stream_type.value,
             to_iso(job.start_datetime),
@@ -193,6 +193,7 @@ async def create_job(job: JobCreate):
             job.stale_alert_minutes,
             job.source_width,
             job.source_height,
+            job.source_mode,
             now_str if job.auto_build_enabled else None,
             now_str, now_str
         ))
@@ -417,10 +418,31 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.url is not None:
             updates.append("url = ?")
             values.append(job_update.url)
+            # A new URL invalidates the cached source detection and the
+            # stored image validators/hash — the next capture re-probes and
+            # stores a fresh snapshot.
+            updates.extend([
+                "detected_source_mode = NULL",
+                "image_etag = NULL",
+                "image_last_modified = NULL",
+                "image_hash = NULL",
+            ])
         
         if job_update.stream_type is not None:
             updates.append("stream_type = ?")
             values.append(job_update.stream_type.value)
+
+        if job_update.source_mode is not None:
+            updates.append("source_mode = ?")
+            values.append(job_update.source_mode)
+            # Changing the source kind (e.g. stream <-> image) invalidates the
+            # cached detection and change-detection state.
+            updates.extend([
+                "detected_source_mode = NULL",
+                "image_etag = NULL",
+                "image_last_modified = NULL",
+                "image_hash = NULL",
+            ])
         
         if job_update.start_datetime is not None:
             updates.append("start_datetime = ?")
@@ -790,7 +812,9 @@ async def manual_capture(job_id: int):
     if scheduler.is_capture_in_progress(job_id):
         raise HTTPException(status_code=409, detail="A capture is already in progress for this job")
     
-    success, error_msg = capture_image(job)
+    # force=True: a manual snapshot always stores, even for an unchanged
+    # static-image source.
+    success, error_msg, _captured = capture_image(job, force=True)
     
     if not success:
         raise HTTPException(status_code=500, detail="Capture failed")
@@ -1062,6 +1086,7 @@ async def export_job(job_id: int):
         'name': job_dict['name'],
         'stream_url': safe_url,
         'stream_type': job_dict.get('stream_type', ''),
+        'source_mode': job_dict.get('source_mode', 'auto'),
         'interval_seconds': job_dict.get('interval_seconds'),
         'start_date': job_dict.get('start_date'),
         'end_date': job_dict.get('end_date'),

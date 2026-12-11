@@ -469,6 +469,15 @@ function detectStreamType(url) {
     return 'http';
 }
 
+function sourceModeLabel(job) {
+    const mode = job.source_mode || 'auto';
+    if (mode === 'image') return 'Static image (snapshot on change)';
+    if (mode === 'stream') return 'Live stream';
+    if (job.detected_source_mode === 'image') return 'Auto → static image (snapshot on change)';
+    if (job.detected_source_mode === 'stream') return 'Auto → live stream';
+    return 'Auto-detect';
+}
+
 function startEventPolling() {
     fetchEvents();
     _eventPollTimer = setInterval(fetchEvents, 30000);
@@ -1310,6 +1319,7 @@ function renderJobs(jobs) {
             </div>
             <div class="job-info">
                 <div><strong>${job.stream_type === 'device' ? 'Device:' : 'Stream URL:'}</strong> <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; max-width: 250px; vertical-align: bottom;">${escapeHtml(job.stream_type === 'device' ? job.url : getStreamHost(job.url))}</span></div>
+                ${job.stream_type !== 'device' ? `<div><strong>Source:</strong> ${sourceModeLabel(job)}</div>` : ''}
                 <div><strong>Interval:</strong> ${job.interval_seconds}s</div>
                 <div><strong>Quality:</strong> ${(job.capture_quality || 'maximum').charAt(0).toUpperCase() + (job.capture_quality || 'maximum').slice(1)} · ${job.capture_resolution && job.capture_resolution !== 'native' ? job.capture_resolution : (job.source_width && job.source_height ? job.source_width + 'x' + job.source_height : 'Native')}</div>
                 ${timeWindowInfo}
@@ -1587,6 +1597,17 @@ function renderJobSourceSection(job) {
                 <label>Warn After</label>
                 <input type="number" id="edit_warning_threshold" class="form-control" value="${job.warning_threshold || 3}" min="1" max="50">
             </div>
+        </div>
+        <div class="form-group" style="margin-top: 0.5rem; margin-bottom: 0;">
+            <label>HTTP Source <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(live stream vs. periodically-updated image)</small></label>
+            <select id="edit_source_mode" class="form-control" style="max-width: 320px;">
+                <option value="auto" ${(!job.source_mode || job.source_mode === 'auto') ? 'selected' : ''}>Auto-detect (recommended)</option>
+                <option value="stream" ${job.source_mode === 'stream' ? 'selected' : ''}>Live stream (MJPEG / HTTP video)</option>
+                <option value="image" ${job.source_mode === 'image' ? 'selected' : ''}>Static image (updates on a schedule)</option>
+            </select>
+            <small style="color: var(--text-secondary); display: block; margin-top: 0.35rem;">
+                ${job.detected_source_mode ? `Auto-detect result: <strong>${job.detected_source_mode === 'image' ? 'static image' : 'live stream'}</strong>. ` : ''}For a static image, the Capture Interval becomes the check interval and a snapshot is stored only when the image changes.
+            </small>
         </div>
     `;
 
@@ -2013,6 +2034,7 @@ async function createJob(event) {
     const values = getValues({
         job_name: {},
         job_url: {},
+        source_mode: {},
         start_datetime: {},
         end_datetime: {},
         interval_seconds: { parse: 'float' },
@@ -2109,6 +2131,7 @@ async function createJob(event) {
         name: values.job_name,
         url: jobUrl,
         stream_type: stream_type,
+        source_mode: _createSourceType === 'device' ? 'auto' : (values.source_mode || 'auto'),
         start_datetime: datetimeLocalToISO(values.start_datetime),
         end_datetime: values.end_datetime ? datetimeLocalToISO(values.end_datetime) : null,
         interval_seconds: values.interval_seconds,
@@ -2188,6 +2211,7 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_url',
         'edit_device_path',
         'edit_stream_type',
+        'edit_source_mode',
         'edit_warning_threshold',
         'edit_capture_quality',
         'edit_capture_resolution',
@@ -2437,6 +2461,8 @@ async function saveJobChanges(jobId) {
     const captureResolution = document.getElementById('edit_capture_resolution').value;
     const retentionDays = Math.max(0, parseInt(document.getElementById('edit_retention_days').value) || 0);
     const storageQuotaMb = Math.max(0, parseInt(document.getElementById('edit_storage_quota_mb')?.value) || 0);
+    const editSourceModeEl = document.getElementById('edit_source_mode');
+    const sourceMode = editSourceModeEl ? editSourceModeEl.value : 'auto';
     
     // Validate required fields
     if (!url) {
@@ -2495,6 +2521,7 @@ async function saveJobChanges(jobId) {
         interval_seconds: interval,
         url: url,
         stream_type: stream_type,
+        source_mode: stream_type === 'device' ? 'auto' : sourceMode,
         end_datetime: endDatetime,
         time_window_enabled: timeWindowEnabled,
         time_window_start: timeWindowEnabled ? timeWindowStart : null,
@@ -2572,6 +2599,7 @@ function setSourceType(type) {
     const urlInput = document.getElementById('job_url');
     const deviceSelect = document.getElementById('device_path');
     const refreshBtn = document.getElementById('device-refresh-btn');
+    const sourceModeGroup = document.getElementById('source-mode-group');
     
     if (type === 'device') {
         networkBtn.classList.remove('active');
@@ -2580,6 +2608,7 @@ function setSourceType(type) {
         urlInput.removeAttribute('required');
         deviceSelect.style.display = '';
         refreshBtn.style.display = '';
+        if (sourceModeGroup) sourceModeGroup.style.display = 'none';
         refreshDevices('device_path');
     } else {
         deviceBtn.classList.remove('active');
@@ -2588,6 +2617,7 @@ function setSourceType(type) {
         refreshBtn.style.display = 'none';
         urlInput.style.display = '';
         urlInput.setAttribute('required', '');
+        if (sourceModeGroup) sourceModeGroup.style.display = '';
     }
     // Clear preview results
     document.getElementById('test-result').innerHTML = '';
@@ -2680,10 +2710,14 @@ async function previewStream(urlInputId, resultDivId, qualityId, resolutionId, i
         
         if (result.success) {
             const sizeStr = result.image_size ? ` (${formatBytes(result.image_size)})` : '';
+            const modeNote = result.source_mode
+                ? `<small style="color: var(--text-secondary); display: block; margin-top: 4px;">Detected source: <strong>${result.source_mode === 'image' ? 'static image — snapshots stored only on change' : 'live stream'}</strong></small>`
+                : '';
             resultDiv.className = 'test-result';
             resultDiv.innerHTML = `
                 <img src="${result.image_data}" alt="Preview capture" style="max-width: 100%; margin-top: 10px; border: 1px solid var(--border-color); border-radius: 4px;">
                 <small style="color: var(--text-secondary); display: block; margin-top: 4px;">Capture size: ${sizeStr}</small>
+                ${modeNote}
             `;
             
             // Use native dimensions from backend, or fall back to previously cached
@@ -5637,6 +5671,8 @@ async function duplicateJob(jobId) {
             setSourceType('network');
             document.getElementById('job_url').value = job.url;
         }
+        const dupSourceModeEl = document.getElementById('source_mode');
+        if (dupSourceModeEl) dupSourceModeEl.value = job.source_mode || 'auto';
         document.getElementById('warning_threshold').value = job.warning_threshold || 3;
         
         // Pre-fill fields from source job

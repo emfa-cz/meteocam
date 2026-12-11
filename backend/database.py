@@ -155,7 +155,12 @@ def init_db():
                 dashboard_enabled INTEGER DEFAULT 0,
                 dashboard_order INTEGER DEFAULT 0,
                 snapshot_public INTEGER DEFAULT 0,
-                slug TEXT
+                slug TEXT,
+                source_mode TEXT DEFAULT 'auto',
+                detected_source_mode TEXT,
+                image_etag TEXT,
+                image_last_modified TEXT,
+                image_hash TEXT
             )
         """)
         
@@ -176,6 +181,16 @@ def init_db():
         ensure_column(conn, "jobs", "auto_build_target_seconds", "INTEGER DEFAULT 0")
         # Per-job storage quota in MB (0 = unlimited)
         ensure_column(conn, "jobs", "storage_quota_mb", "INTEGER DEFAULT 0")
+        # Static-image sources: capture only when the remote image changes.
+        # `source_mode` is the user's choice (auto|stream|image);
+        # `detected_source_mode` is the one-time auto-detection result, and the
+        # remaining columns cache the HTTP validators + content hash of the
+        # last stored snapshot so a restart doesn't re-save an unchanged image.
+        ensure_column(conn, "jobs", "source_mode", "TEXT DEFAULT 'auto'")
+        ensure_column(conn, "jobs", "detected_source_mode", "TEXT")
+        ensure_column(conn, "jobs", "image_etag", "TEXT")
+        ensure_column(conn, "jobs", "image_last_modified", "TEXT")
+        ensure_column(conn, "jobs", "image_hash", "TEXT")
         
         # Every job needs a slug to publish its latest snapshot at /<slug>.
         # Backfill lazily instead of maintaining a NOT NULL constraint, so

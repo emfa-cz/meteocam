@@ -54,6 +54,149 @@ def _probe_source_dimensions(url: str, stream_type: str = 'http') -> tuple[int, 
     return None, None
 
 
+# Magic-byte prefixes of common still-image formats, used as a last-resort
+# signal when a server sends no useful Content-Type. WEBP ("RIFF....WEBP")
+# is checked separately because a bare RIFF header is shared with other media.
+_IMAGE_MAGIC = (
+    b'\xff\xd8\xff',        # JPEG
+    b'\x89PNG\r\n\x1a\n',   # PNG
+    b'GIF87a', b'GIF89a',   # GIF
+    b'BM',                  # BMP
+)
+_STREAM_APPLICATION_TYPES = (
+    'application/vnd.apple.mpegurl',
+    'application/x-mpegurl',
+    'application/dash+xml',
+)
+
+
+def _looks_like_image(data: bytes) -> bool:
+    """Heuristic: does this byte prefix look like a still image?"""
+    if not data:
+        return False
+    if any(data.startswith(magic) for magic in _IMAGE_MAGIC):
+        return True
+    if data.startswith(b'RIFF') and len(data) >= 12 and data[8:12] == b'WEBP':
+        return True
+    return False
+
+
+def _build_http_request(url: str, method: str = 'GET', extra_headers: dict | None = None):
+    """Build a urllib Request for `url`, turning any `user:pass@host` userinfo
+    into an explicit Basic-Auth header so it survives on every Python version."""
+    import urllib.request
+    from urllib.parse import urlsplit, urlunsplit, unquote
+
+    headers = {'User-Agent': 'Meteocam'}
+    if extra_headers:
+        headers.update(extra_headers)
+    request_url = url
+    try:
+        parts = urlsplit(url)
+        if parts.username is not None:
+            pwd = unquote(parts.password) if parts.password else ''
+            token = base64.b64encode(f"{unquote(parts.username)}:{pwd}".encode()).decode()
+            headers['Authorization'] = f'Basic {token}'
+            netloc = parts.hostname or ''
+            if parts.port:
+                netloc = f"{netloc}:{parts.port}"
+            request_url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:
+        request_url = url
+    return urllib.request.Request(request_url, headers=headers, method=method)
+
+
+def _probe_response_headers(url: str, timeout: int, method: str = 'HEAD'):
+    """Return response headers from a lightweight probe, or None if it failed.
+
+    A server that rejects HEAD (405/501) yields None so the caller falls back
+    to a bounded GET probe."""
+    import urllib.request
+    import urllib.error
+    try:
+        req = _build_http_request(url, method=method)
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        try:
+            return resp.headers
+        finally:
+            resp.close()
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 405, 501):
+            return None
+        return getattr(e, 'headers', None)
+    except Exception:
+        return None
+
+
+def _classify_http_source(headers) -> str | None:
+    """Map a response's Content-Type to 'image', 'stream' or None (unknown)."""
+    if headers is None:
+        return None
+    ctype = (headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+    if not ctype:
+        return None
+    if 'multipart/x-mixed-replace' in ctype:
+        return 'stream'   # MJPEG
+    if ctype.startswith('video/'):
+        return 'stream'
+    if ctype in _STREAM_APPLICATION_TYPES:
+        return 'stream'
+    if ctype.startswith('image/'):
+        return 'image'
+    return None
+
+
+def _probe_get_prefix(url: str, timeout: int, max_bytes: int = 1_000_000):
+    """GET a bounded prefix of the body. Returns (bytes, headers, truncated)."""
+    import urllib.request
+    try:
+        req = _build_http_request(url, method='GET')
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        try:
+            headers = resp.headers
+            chunk = resp.read(max_bytes + 1)
+        finally:
+            resp.close()
+        return chunk, headers, len(chunk) > max_bytes
+    except Exception:
+        return b'', None, False
+
+
+def detect_http_source_mode(url: str, timeout: int | None = None) -> str | None:
+    """Decide whether an HTTP URL is a periodically-updated still image or a
+    live stream (MJPEG/HTTP video), without downloading a whole stream.
+
+    Returns 'image', 'stream', or None when undecidable. Never raises — an
+    unknown source simply falls back to the existing stream behaviour.
+    """
+    if not url:
+        return None
+    timeout = timeout or config.FFMPEG_TIMEOUT
+    lower = url.lower()
+    if lower.startswith(('rtsp://', 'rtsps://')) or url.startswith('/dev/'):
+        return 'stream'
+    if not lower.startswith(('http://', 'https://')):
+        return None
+
+    # 1) Cheap HEAD probe — settles well-behaved servers in one request.
+    mode = _classify_http_source(_probe_response_headers(url, timeout, method='HEAD'))
+    if mode:
+        return mode
+
+    # 2) Bounded GET probe. A still image reaches EOF quickly; a live stream
+    #    keeps producing data past the cap, or advertises an image type with
+    #    no finite length and no decodable image prefix.
+    body, headers, truncated = _probe_get_prefix(url, timeout)
+    if truncated:
+        return 'stream'
+    mode = _classify_http_source(headers)
+    if mode:
+        return mode
+    if body and _looks_like_image(body):
+        return 'image'
+    return None
+
+
 async def test_stream_url(url: str, stream_type: str = None,
                           quality: str = 'maximum', resolution: str = 'native') -> TestUrlResponse:
     """
@@ -165,6 +308,7 @@ def _test_stream_url_sync(url: str, stream_type: str = None,
                 image_size=file_size,
                 source_width=source_width,
                 source_height=source_height,
+                source_mode=(detect_http_source_mode(url) if stream_type == 'http' else None),
             )
         else:
             # Clean up temp file
