@@ -96,6 +96,23 @@ def test_variables_from_stored_handles_both_shapes():
     assert variables["humidity"] == "50%"
     assert variables["wind"] == ""
 
+    # Newer variables must also work when a sparse formatted snapshot has none
+    # of the original marker fields (temp/humidity/wind/pressure/conditions).
+    variables = weather.variables_from_stored({"gusts": "28 km/h", "wind_dir": "SW"})
+    assert variables["gusts"] == "28 km/h"
+    assert variables["wind_dir"] == "SW"
+    assert variables["temp"] == ""
+
+    # pressure_msl and visibility exist in both raw and formatted payloads.
+    variables = weather.variables_from_stored({
+        "pressure_msl": "1015 hPa", "visibility": "10.0 km",
+    })
+    assert variables["pressure_msl"] == "1015 hPa"
+    assert variables["visibility"] == "10.0 km"
+    variables = weather.variables_from_stored({"pressure_msl": 1015, "visibility": 10000})
+    assert variables["pressure_msl"] == "1015 hPa"
+    assert variables["visibility"] == "10.0 km"
+
     assert all(value == "" for value in weather.variables_from_stored(None).values())
 
 

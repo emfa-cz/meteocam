@@ -3988,6 +3988,26 @@ function _overlaySampleJobName(prefix) {
     return 'Sample Job';
 }
 
+function _overlayLocationInputIds(prefix) {
+    if (prefix === 'create-ab') return ['job_latitude', 'job_longitude'];
+    if (prefix === 'edit-ab') return ['edit_latitude', 'edit_longitude'];
+    return [];
+}
+
+/** Coordinates currently in the job form, used only when the preview has no
+ * capture/job location of its own. Null values disable the live-weather fallback. */
+function _overlayLocation(prefix) {
+    const ids = _overlayLocationInputIds(prefix);
+    if (!ids.length) return { latitude: null, longitude: null };
+    const raw = ids.map(id => document.getElementById(id)?.value.trim() || '');
+    const latitude = raw[0] === '' ? NaN : Number(raw[0]);
+    const longitude = raw[1] === '' ? NaN : Number(raw[1]);
+    return {
+        latitude: Number.isFinite(latitude) ? latitude : null,
+        longitude: Number.isFinite(longitude) ? longitude : null,
+    };
+}
+
 function _overlayGeometry(el) {
     if (el.x != null && el.y != null && el.h_align && el.v_align) {
         return { x: el.x, y: el.y, h: el.h_align, v: el.v_align };
@@ -4255,11 +4275,13 @@ function _overlaySetPreviewImage(prefix, item, url) {
 function _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight) {
     const st = _overlayState(prefix);
     const height = Math.max(1, Math.round(imageHeight));
+    const location = _overlayLocation(prefix);
     const key = JSON.stringify({
         ..._overlayCleanTextEl(el),
         capture_id: st.captureId || null,
         job_name: jobName,
         image_height: height,
+        ...location,
     });
 
     let entry = _overlayTextPreviewCache.get(el);
@@ -4286,6 +4308,7 @@ function _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight) {
             capture_id: st.captureId || null,
             job_name: jobName,
             image_height: height,
+            ...location,
         }),
     }).then(async (res) => {
         if (res.status === 401) {
@@ -4502,6 +4525,16 @@ function _overlayMountDrag(prefix) {
 function initOverlayWidget(prefix, opts = {}) {
     const st = _overlayState(prefix);
     st.onChange = opts.onChange || null;
+
+    // Before the first capture, weather and sun previews follow the location
+    // currently typed into the create/edit form.
+    _overlayLocationInputIds(prefix).forEach(id => {
+        const input = document.getElementById(id);
+        if (input && !input._overlayLocationWired) {
+            input._overlayLocationWired = true;
+            input.addEventListener('input', () => _overlayRenderStage(prefix));
+        }
+    });
 
     const cb = document.getElementById(`${prefix}-overlay-enabled`);
     const fields = document.getElementById(`${prefix}-overlay-fields`);

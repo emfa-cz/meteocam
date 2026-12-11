@@ -636,19 +636,22 @@ def process_frames_with_overlay(
             if stored:
                 variables.update(variables_from_stored(stored))
 
-        if sun_needed:
+        if sunrise_needed:
+            # Keep the tokens resolved even without a job location. Only the
+            # astronomical lookup needs coordinates; the empty defaults don't.
             variables['sunrise'] = ''
             variables['sunset'] = ''
-            try:
-                if dt is not None:
-                    times = sunrise_sunset(
-                        dt.date(), latitude, longitude, dt.tzinfo or get_local_timezone()
-                    )
-                    if times:
-                        variables['sunrise'] = times[0].strftime('%H:%M')
-                        variables['sunset'] = times[1].strftime('%H:%M')
-            except Exception as e:
-                logger.debug(f"Sunrise/sunset unavailable for frame {i}: {e}")
+            if sun_needed:
+                try:
+                    if dt is not None:
+                        times = sunrise_sunset(
+                            dt.date(), latitude, longitude, dt.tzinfo or get_local_timezone()
+                        )
+                        if times:
+                            variables['sunrise'] = times[0].strftime('%H:%M')
+                            variables['sunset'] = times[1].strftime('%H:%M')
+                except Exception as e:
+                    logger.debug(f"Sunrise/sunset unavailable for frame {i}: {e}")
 
         if sunsethue_needed:
             # Always present the keys so an unresolved {sunset_quality} doesn't

@@ -180,13 +180,19 @@ def _overlay_preview_context(capture_id: Optional[int]) -> dict:
     return context
 
 
-def _overlay_preview_variables(job_name: str, context: dict) -> dict:
+def _overlay_preview_variables(
+    job_name: str,
+    context: dict,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+) -> dict:
     """Template variables for an overlay preview.
 
     When previewing a capture, date/time variables come from the capture's
     timestamp (in the server timezone) and weather from the values stored with
     that capture. This mirrors what baking uses and keeps the editor preview
-    aligned with the snapshot even when the browser timezone differs.
+    aligned with the snapshot even when the browser timezone differs. Before
+    the first capture, the form's coordinates provide the location instead.
     """
     from ..utils import get_now, parse_iso, get_local_timezone
     from ..helpers.template_vars import WEATHER_OVERLAY_VARS, SUNSETHUE_OVERLAY_VARS
@@ -235,7 +241,11 @@ def _overlay_preview_variables(job_name: str, context: dict) -> dict:
         except (ValueError, TypeError):
             pass
 
-    latitude, longitude = context.get('latitude'), context.get('longitude')
+    # A capture's job location is authoritative. Form coordinates are only a
+    # fallback for a preview with no capture (or a job whose location is unset).
+    context_latitude, context_longitude = context.get('latitude'), context.get('longitude')
+    latitude = context_latitude if context_latitude is not None else latitude
+    longitude = context_longitude if context_longitude is not None else longitude
     if latitude is not None and longitude is not None:
         try:
             times = sunrise_sunset(ref_dt.date(), latitude, longitude,
@@ -277,6 +287,8 @@ class TextOverlayPreviewRequest(BaseModel):
     config: dict
     job_name: str = "Sample Job"
     base_only: bool = False  # return the plain image (overlay editor's stage)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
 
 
 class TextElementPreviewRequest(BaseModel):
@@ -284,6 +296,8 @@ class TextElementPreviewRequest(BaseModel):
     capture_id: Optional[int] = None
     job_name: str = "Sample Job"
     image_height: int = Field(..., ge=1, le=20000)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
 
 
 @router.post("/text-overlay-preview")
@@ -316,7 +330,10 @@ async def text_overlay_preview(request: TextOverlayPreviewRequest):
             logger.error(f"Base preview error: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="Preview generation failed")
 
-    variables = _overlay_preview_variables(request.job_name, context)
+    variables = _overlay_preview_variables(
+        request.job_name, context,
+        latitude=request.latitude, longitude=request.longitude,
+    )
 
     try:
         preview_bytes = render_preview_bytes(
@@ -343,7 +360,10 @@ async def text_overlay_element_preview(request: TextElementPreviewRequest):
     from ..services.text_overlay import render_text_element_preview
 
     context = _overlay_preview_context(request.capture_id)
-    variables = _overlay_preview_variables(request.job_name, context)
+    variables = _overlay_preview_variables(
+        request.job_name, context,
+        latitude=request.latitude, longitude=request.longitude,
+    )
 
     try:
         layer = render_text_element_preview(

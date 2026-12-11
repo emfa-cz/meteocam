@@ -222,10 +222,16 @@ def _visibility_text(value: Optional[float], units: str) -> str:
 
 EMPTY_WEATHER_VARS: Dict[str, str] = {key: "" for key in WEATHER_OVERLAY_VARS}
 
-# Keys that only exist in already-formatted variable dicts. Checked before
-# treating stored JSON as a raw Open-Meteo payload: raw payloads contain
-# `visibility`, which now collides with an overlay variable name.
-_FORMATTED_MARKERS = ("temp", "humidity", "wind", "pressure", "conditions")
+# Raw Open-Meteo fields whose names cannot collide with formatted overlay
+# variables. `pressure_msl` and `visibility` occur in both shapes and are
+# handled separately below.
+_AMBIGUOUS_FIELDS = ("pressure_msl", "visibility")
+_RAW_FIELD_MARKERS = tuple(
+    field for field in _CURRENT_FIELDS.split(",") if field not in _AMBIGUOUS_FIELDS
+)
+_FORMATTED_FIELD_MARKERS = tuple(
+    key for key in WEATHER_OVERLAY_VARS if key not in _AMBIGUOUS_FIELDS
+)
 
 
 def format_current(current: dict, units: Optional[str] = None) -> Dict[str, str]:
@@ -287,13 +293,31 @@ def variables_from_stored(stored) -> Dict[str, str]:
     """
     if not isinstance(stored, dict):
         return dict(EMPTY_WEATHER_VARS)
-    if any(key in stored for key in _FORMATTED_MARKERS):
+
+    # A real API payload normally has several raw-only fields. Check these
+    # first so the colliding raw `pressure_msl`/`visibility` values can never
+    # make it look like a formatted variable dict.
+    if any(key in stored for key in _RAW_FIELD_MARKERS):
+        return format_current(stored)
+
+    # Sparse formatted snapshots are valid too — including ones containing
+    # only newer variables such as `gusts` or `wind_dir`.
+    formatted = any(key in stored for key in _FORMATTED_FIELD_MARKERS)
+    if any(key in stored for key in _AMBIGUOUS_FIELDS):
+        # With only ambiguous keys, numeric values identify a sparse raw
+        # payload; formatted values are strings carrying their units.
+        formatted = formatted or not any(
+            isinstance(stored.get(key), (int, float)) and not isinstance(stored.get(key), bool)
+            for key in _AMBIGUOUS_FIELDS
+        )
+    if formatted:
         result = dict(EMPTY_WEATHER_VARS)
         for key in WEATHER_OVERLAY_VARS:
             value = stored.get(key)
             if value not in (None, ""):
                 result[key] = str(value)
         return result
+
     return format_current(stored)
 
 
