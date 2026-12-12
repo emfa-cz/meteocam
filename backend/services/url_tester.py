@@ -11,7 +11,7 @@ import logging
 from ..models import TestUrlResponse
 from .. import config
 from .image_capture import _build_ffmpeg_filters
-from ..helpers.url_helpers import scrub_credentials_from_text
+from ..helpers.url_helpers import scrub_credentials_from_text, is_youtube_url
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,10 @@ def _get_image_dimensions(path: str) -> tuple[int, int] | tuple[None, None]:
 def _probe_source_dimensions(url: str, stream_type: str = 'http') -> tuple[int, int] | tuple[None, None]:
     """Probe native source resolution using ffprobe without capturing."""
     try:
+        if stream_type == 'youtube':
+            from .youtube import resolve_youtube_stream_url
+            url = resolve_youtube_stream_url(url)
+            stream_type = 'http'
         if stream_type == 'device':
             from .capture_backends import build_probe_cmd, get_max_resolution
             probe_cmd = build_probe_cmd(url)
@@ -209,7 +213,7 @@ async def test_stream_url(url: str, stream_type: str = None,
 
     Args:
         url: The stream URL to test
-        stream_type: Either 'http' or 'rtsp' (auto-detected if not provided)
+        stream_type: Either 'http', 'rtsp', 'youtube' or 'device' (auto-detected if not provided)
         quality: Capture quality preset (maximum/high/medium/low)
         resolution: 'native' or 'WxH' string
         
@@ -230,6 +234,8 @@ def _test_stream_url_sync(url: str, stream_type: str = None,
                 stream_type = 'device'
             elif url.lower().startswith('rtsp://') or url.lower().startswith('rtsps://'):
                 stream_type = 'rtsp'
+            elif is_youtube_url(url):
+                stream_type = 'youtube'
             else:
                 stream_type = 'http'
         
@@ -241,6 +247,15 @@ def _test_stream_url_sync(url: str, stream_type: str = None,
                     success=False,
                     message=f"Error: Device {url} not found. Ensure it is mapped in your Docker configuration."
                 )
+
+        # A YouTube page must be resolved to a playable media URL first.
+        probe_url = url
+        if stream_type == 'youtube':
+            from .youtube import resolve_youtube_stream_url, YouTubeResolveError
+            try:
+                probe_url = resolve_youtube_stream_url(url)
+            except YouTubeResolveError as e:
+                return TestUrlResponse(success=False, message=f"YouTube Error: {e}")
         
         # Create temp file for test capture
         with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
@@ -266,11 +281,11 @@ def _test_stream_url_sync(url: str, stream_type: str = None,
                 '-y',
                 output_path
             ]
-        else:  # http
+        else:  # http / resolved youtube
             cmd = [
                 'ffmpeg',
                 '-loglevel', 'error',
-                '-i', url,
+                '-i', probe_url,
                 '-frames:v', '1',
                 *_build_ffmpeg_filters(quality, resolution),
                 '-y',
@@ -288,7 +303,8 @@ def _test_stream_url_sync(url: str, stream_type: str = None,
             file_size = os.path.getsize(output_path)
             
             # Detect native source dimensions (before any scaling)
-            source_width, source_height = _probe_source_dimensions(url, stream_type)
+            source_width, source_height = _probe_source_dimensions(
+                probe_url, 'http' if stream_type == 'youtube' else stream_type)
             # Fallback: if probe fails and no scaling was applied, use image dimensions
             if source_width is None and (not resolution or resolution == 'native'):
                 source_width, source_height = _get_image_dimensions(output_path)

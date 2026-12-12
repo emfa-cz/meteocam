@@ -77,8 +77,9 @@ Typical uses:
 - **Sunrise/sunset quality forecasts**: optional [Sunsethue](https://sunsethue.com/dev-api)
   sunset/sunrise quality, cloud cover and label overlay variables (bring your
   own API key), stored with each snapshot like the weather
-- Supports **RTSP/RTSPS** streams, **HTTP/HTTPS** image endpoints, and local
-  **USB / Raspberry Pi cameras**
+- Supports **RTSP/RTSPS** streams, **HTTP/HTTPS** image endpoints, local
+  **USB / Raspberry Pi cameras**, and **YouTube live streams** (public or
+  unlisted, resolved with the bundled `yt-dlp`)
 - **Static-image detection** — HTTP snapshot URLs that update on a schedule are
   auto-detected (or chosen manually), and a snapshot is stored only when the
   remote image actually changes, so identical frames are never saved twice
@@ -272,6 +273,7 @@ services:
 | `TZ` | *(host timezone)* | Timezone for scheduling and timestamps. Use a valid tz identifier, e.g. `Europe/Prague`. When unset the host's local timezone is used; the Docker image defaults to `Etc/UTC`. Strongly recommended. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
 | `FFMPEG_TIMEOUT` | `10` | Timeout in seconds for a single ffmpeg frame capture. |
+| `YOUTUBE_RESOLVE_TIMEOUT` | `60` | Timeout in seconds for `yt-dlp` to resolve a YouTube live page into a playable stream URL (YouTube sources only). |
 | `VIDEO_BUILD_STALL_TIMEOUT` | `120` | Kill a video build if ffmpeg produces no output for this many seconds (detects a hung build, not total build duration). |
 | `VERSION_CHECK` | `true` | Set to `false` to disable the outbound GitHub release check made when the Settings page loads. |
 | `ADMIN_PASSWORD` | *(generated)* | Web-interface password. When set, it is applied on every start — also the recovery path if you forget the password. When unset, a random password is generated once and printed to the container log. |
@@ -390,6 +392,30 @@ that changes every 10 minutes within ~10 s, set the Capture Interval to ~5 s.
 This assumes the remote server actually changes the bytes (or its validators)
 on each update; a check interval much longer than the remote update cadence can
 miss intermediate frames or drift.
+
+### YouTube Live Streams
+
+Paste a YouTube watch/live URL (`https://www.youtube.com/watch?v=…`,
+`https://www.youtube.com/live/…` or `https://youtu.be/…`) and choose it as the
+source. Meteocam resolves the page to the current playable manifest with the
+bundled `yt-dlp`, then captures one frame with ffmpeg — every interval gets a
+freshly resolved URL, because YouTube's media URLs expire and can move between
+CDNs. **Test URL** in the job editor verifies the stream and previews a frame.
+
+Requirements and limits:
+
+- The stream must be **public or unlisted** and currently live (or a normal
+  public video). Private, members-only and age-restricted streams need
+  YouTube cookies, which Meteocam does not configure.
+- The container needs outbound **HTTPS access to YouTube**; no API key or
+  account is required.
+- Resolution takes a few seconds, so avoid very short capture intervals (a few
+  seconds) unless the job can comfortably run captures back to back.
+- `YOUTUBE_RESOLVE_TIMEOUT` (default `60` seconds) bounds the resolution step;
+  a normal capture timeout still applies to the ffmpeg frame grab.
+- `yt-dlp` ships pinned in the image. YouTube changes its site regularly; if a
+  stream stops resolving, rebuild with a newer `yt-dlp` release
+  (`docker compose up -d --build` after bumping `requirements.in`).
 
 ### Local Cameras
 
@@ -910,6 +936,10 @@ curl -X POST http://localhost:8080/api/jobs/ \
   }'
 ```
 
+For a YouTube live stream, send `"stream_type": "youtube"` with the watch or
+live URL as `url` — the API rejects a YouTube URL paired with any other stream
+type.
+
 **Build a video from captures**
 
 ```bash
@@ -1107,6 +1137,14 @@ fetches RTSP over TCP; make sure the stream URL (including any channel path)
 is exactly what the camera expects, and that credentials in the URL are
 URL-encoded.
 
+**A YouTube live stream fails to resolve**
+
+Run **Test URL** first — it reports the `yt-dlp` error. Check that the stream is
+live, public or unlisted, and that the container can reach YouTube over HTTPS.
+If YouTube recently changed something, update `yt-dlp` (it is pinned in
+`requirements.in`) and rebuild the image. Resolution timing can be raised with
+`YOUTUBE_RESOLVE_TIMEOUT`.
+
 **Video builds are slow or get killed**
 
 Encoding is CPU-heavy. Raise the compose CPU/memory limits, lower the build
@@ -1129,6 +1167,7 @@ for that long.
 | Frontend | Vanilla JavaScript + Alpine.js, plain HTML/CSS (no build step) |
 | Database | SQLite with WAL journaling |
 | Video processing | ffmpeg (frame capture, x264 encoding, GIF conversion) |
+| YouTube sources | yt-dlp (live-page resolution) |
 | Image processing | Pillow (thumbnails, text overlays) |
 | Container | Docker (`python:3.13-slim`, linux/amd64 + linux/arm64) |
 | Authentication | Web login (server-side sessions, admin/viewer roles) + API key |

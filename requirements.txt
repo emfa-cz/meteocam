@@ -15,9 +15,17 @@ anyio==4.15.1
 backports-zstd==1.7.0
     # via py7zr
 brotli==1.2.0
-    # via py7zr
+    # via
+    #   py7zr
+    #   yt-dlp
+certifi==2026.11.20
+    # via requests
+charset-normalizer==3.5.3
+    # via requests
 click==8.5.0
     # via uvicorn
+deno==2.9.9
+    # via yt-dlp
 fastapi==0.141.1
     # via -r requirements.in
 h11==0.16.0
@@ -25,11 +33,15 @@ h11==0.16.0
 httptools==0.8.0
     # via uvicorn
 idna==3.19
-    # via anyio
+    # via
+    #   anyio
+    #   requests
 inflate64==1.0.4
     # via py7zr
 multivolumefile==0.2.3
     # via py7zr
+mutagen==1.48.1
+    # via yt-dlp
 pillow==11.3.0
     # via -r requirements.in
 psutil==7.2.2
@@ -56,6 +68,8 @@ pyyaml==6.0.3
     # via uvicorn
 rarfile==4.5
     # via -r requirements.in
+requests==2.34.2
+    # via yt-dlp
 starlette==1.6.0
     # via fastapi
 texttable==1.7.0
@@ -71,6 +85,8 @@ typing-inspection==0.4.4
     # via
     #   fastapi
     #   pydantic
+urllib3==2.8.0
+    # via requests
 uvicorn[standard]==0.52.4
     # via -r requirements.in
 uvloop==0.22.1
@@ -78,6 +94,12 @@ uvloop==0.22.1
 watchfiles==1.2.0
     # via uvicorn
 websockets==17.1
-    # via uvicorn
+    # via
+    #   uvicorn
+    #   yt-dlp
+yt-dlp[default,deno]==2026.12.6
+    # via -r requirements.in
+yt-dlp-ejs==0.9.0
+    # via yt-dlp
 zipstream-ng==1.9.3
     # via -r requirements.in

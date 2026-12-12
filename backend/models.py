@@ -27,6 +27,7 @@ class StreamType(str, Enum):
     HTTP = "http"
     RTSP = "rtsp"
     DEVICE = "device"
+    YOUTUBE = "youtube"
 
 
 class JobStatus(str, Enum):
@@ -115,6 +116,17 @@ class JobCreate(BaseModel):
                 raise ValueError("Device path must be /dev/videoN (e.g., /dev/video0)")
         elif self.stream_type == StreamType.DEVICE:
             raise ValueError("Device stream type requires a /dev/video* path")
+        return self
+
+    @model_validator(mode='after')
+    def validate_youtube_url(self):
+        """Keep YouTube URLs paired with their own stream type."""
+        from .helpers.url_helpers import is_youtube_url
+        youtube_url = is_youtube_url(self.url)
+        if self.stream_type == StreamType.YOUTUBE and not youtube_url:
+            raise ValueError("YouTube stream type requires a youtube.com or youtu.be URL")
+        if self.stream_type != StreamType.YOUTUBE and youtube_url:
+            raise ValueError("YouTube URLs require stream_type 'youtube'")
         return self
     
     @model_validator(mode='after')
@@ -211,6 +223,23 @@ class JobUpdate(BaseModel):
         elif self.stream_type == StreamType.DEVICE and self.url is not None:
             if not self.url.startswith('/dev/video'):
                 raise ValueError("Device stream type requires a /dev/video* path")
+        return self
+
+    @model_validator(mode='after')
+    def validate_youtube_url(self):
+        """Reject contradictory YouTube fields on partial updates.
+
+        When only one side is supplied the router validates the combination
+        against the job's current row, since the model cannot see it here.
+        """
+        from .helpers.url_helpers import is_youtube_url
+        if self.url is not None:
+            youtube_url = is_youtube_url(self.url)
+            if self.stream_type is not None:
+                if self.stream_type == StreamType.YOUTUBE and not youtube_url:
+                    raise ValueError("YouTube stream type requires a youtube.com or youtu.be URL")
+                if self.stream_type != StreamType.YOUTUBE and youtube_url:
+                    raise ValueError("YouTube URLs require stream_type 'youtube'")
         return self
 
 
@@ -382,7 +411,7 @@ class TestUrlRequest(BaseModel):
     # lands in the URL/query string, and therefore never lands in access
     # logs or any URL-logging middleware/proxy in front of the app.
     url: str
-    stream_type: Optional[str] = Field(None, pattern=r"^(http|rtsp|device)$")
+    stream_type: Optional[str] = Field(None, pattern=r"^(http|rtsp|device|youtube)$")
     quality: str = Field('maximum', pattern=r"^(maximum|high|medium|low)$")
     resolution: str = Field('native', pattern=r"^(native|\d+x\d+)$")
 

@@ -805,7 +805,7 @@
                                     </svg>
                                 </button>
                             </div>
-                            <input type="text" id="job_url" class="form-control" placeholder="http:// or rtsp://" required style="flex: 1; min-width: 0;">
+                            <input type="text" id="job_url" class="form-control" placeholder="http://, rtsp:// or a YouTube live URL" required style="flex: 1; min-width: 0;" oninput="updateCreateSourceHints()">
                             <select id="device_path" class="form-control" style="flex: 1; min-width: 0; display: none;">
                                 <option value="">No devices</option>
                             </select>

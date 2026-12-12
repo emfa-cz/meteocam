@@ -4,6 +4,32 @@ credentials verbatim outside the request that configured them."""
 from urllib.parse import urlparse, urlunparse
 
 
+def is_youtube_url(url: str) -> bool:
+    """Return True when `url` points at a YouTube video/live page.
+
+    Accepts the usual watch/short/live/embed forms on youtube.com, its
+    subdomains, youtube-nocookie.com and youtu.be. Only the host is checked —
+    yt-dlp does the real validation and reports a useful error for a page
+    that is not a playable video.
+    """
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ('http', 'https'):
+        return False
+    host = (parsed.hostname or '').lower()
+    return (
+        host == 'youtu.be'
+        or host == 'youtube.com'
+        or host.endswith('.youtube.com')
+        or host == 'youtube-nocookie.com'
+        or host.endswith('.youtube-nocookie.com')
+    )
+
+
 def redact_url_credentials(url: str) -> str:
     """Return `url` with any embedded userinfo (user:pass@) replaced by
     `***@`. Returns the URL unchanged if it has no credentials, or the

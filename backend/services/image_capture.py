@@ -115,6 +115,9 @@ def capture_image(job: Dict[str, Any], force: bool = False) -> tuple[bool, Optio
         elif job['stream_type'] == 'rtsp':
             os.makedirs(date_path, exist_ok=True)
             success, error_msg = _capture_rtsp(job['url'], output_path, quality, resolution)
+        elif job['stream_type'] == 'youtube':
+            os.makedirs(date_path, exist_ok=True)
+            success, error_msg = _capture_youtube(job['url'], output_path, quality, resolution)
         elif _resolve_http_source_mode(job) == 'image':
             success, error_msg, changed = _capture_static_image(
                 job, output_path, quality, resolution, force)
@@ -484,6 +487,30 @@ def _capture_rtsp(url: str, output_path: str, quality: str = 'maximum', resoluti
     except Exception as e:
         logger.error(f"RTSP capture error: {scrub_credentials_from_text(str(e), url)}")
         return False, f"RTSP Error: {str(e)}"
+
+
+def _capture_youtube(url: str, output_path: str, quality: str = 'maximum',
+                     resolution: str = 'native') -> tuple[bool, Optional[str]]:
+    """Capture a frame from a YouTube live stream.
+
+    yt-dlp resolves the watch/live page to a temporary direct media URL;
+    ffmpeg then captures it through the normal HTTP path.
+    """
+    try:
+        from .youtube import resolve_youtube_stream_url, YouTubeResolveError
+        stream_url = resolve_youtube_stream_url(url)
+    except YouTubeResolveError as e:
+        return False, f"YouTube Error: {e}"
+    except Exception as e:
+        logger.error(f"YouTube capture error: {scrub_credentials_from_text(str(e), url)}")
+        return False, f"YouTube Error: {str(e)[:120]}"
+
+    success, error_msg = _capture_http(stream_url, output_path, quality, resolution)
+    if success:
+        return True, None
+    # _capture_http phrases failures as HTTP errors; this source is YouTube.
+    message = error_msg or "YouTube Error: could not capture a frame"
+    return False, message.replace("HTTP Error:", "YouTube Error:")
 
 
 def _capture_http(url: str, output_path: str, quality: str = 'maximum', resolution: str = 'native') -> tuple[bool, Optional[str]]:

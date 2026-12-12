@@ -461,15 +461,33 @@ function escapeAttrJs(str) {
         .replace(/\n/g, '\\n');
 }
 
+function isYouTubeUrl(url) {
+    if (!url) return false;
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        const host = parsed.hostname.toLowerCase();
+        return host === 'youtu.be'
+            || host === 'youtube.com'
+            || host.endsWith('.youtube.com')
+            || host === 'youtube-nocookie.com'
+            || host.endsWith('.youtube-nocookie.com');
+    } catch {
+        return false;
+    }
+}
+
 function detectStreamType(url) {
     if (!url) return 'http';
     if (url.startsWith('/dev/video')) return 'device';
     const lower = url.toLowerCase();
     if (lower.startsWith('rtsp://') || lower.startsWith('rtsps://')) return 'rtsp';
+    if (isYouTubeUrl(url)) return 'youtube';
     return 'http';
 }
 
 function sourceModeLabel(job) {
+    if (job.stream_type === 'youtube') return 'YouTube live stream';
     const mode = job.source_mode || 'auto';
     if (mode === 'image') return 'Static image (snapshot on change)';
     if (mode === 'stream') return 'Live stream';
@@ -1318,7 +1336,7 @@ function renderJobs(jobs) {
                 </div>
             </div>
             <div class="job-info">
-                <div><strong>${job.stream_type === 'device' ? 'Device:' : 'Stream URL:'}</strong> <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; max-width: 250px; vertical-align: bottom;">${escapeHtml(job.stream_type === 'device' ? job.url : getStreamHost(job.url))}</span></div>
+                <div><strong>${job.stream_type === 'device' ? 'Device:' : (job.stream_type === 'youtube' ? 'YouTube URL:' : 'Stream URL:')}</strong> <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; max-width: 250px; vertical-align: bottom;">${escapeHtml(job.stream_type === 'device' ? job.url : getStreamHost(job.url))}</span></div>
                 ${job.stream_type !== 'device' ? `<div><strong>Source:</strong> ${sourceModeLabel(job)}</div>` : ''}
                 <div><strong>Interval:</strong> ${job.interval_seconds}s</div>
                 <div><strong>Quality:</strong> ${(job.capture_quality || 'maximum').charAt(0).toUpperCase() + (job.capture_quality || 'maximum').slice(1)} · ${job.capture_resolution && job.capture_resolution !== 'native' ? job.capture_resolution : (job.source_width && job.source_height ? job.source_width + 'x' + job.source_height : 'Native')}</div>
@@ -1598,6 +1616,13 @@ function renderJobSourceSection(job) {
                 <input type="number" id="edit_warning_threshold" class="form-control" value="${job.warning_threshold || 3}" min="1" max="50">
             </div>
         </div>
+        ${job.stream_type === 'youtube' ? `
+        <div class="form-group" style="margin-top: 0.5rem; margin-bottom: 0;">
+            <small style="color: var(--text-secondary);">
+                YouTube live stream — each capture resolves the current stream URL with yt-dlp, so the stream must be public (or unlisted) and currently live.
+            </small>
+        </div>
+        ` : `
         <div class="form-group" style="margin-top: 0.5rem; margin-bottom: 0;">
             <label>HTTP Source <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(live stream vs. periodically-updated image)</small></label>
             <select id="edit_source_mode" class="form-control" style="max-width: 320px;">
@@ -1609,6 +1634,7 @@ function renderJobSourceSection(job) {
                 ${job.detected_source_mode ? `Auto-detect result: <strong>${job.detected_source_mode === 'image' ? 'static image' : 'live stream'}</strong>. ` : ''}For a static image, the Capture Interval becomes the check interval and a snapshot is stored only when the image changes.
             </small>
         </div>
+        `}
     `;
 
     return `
@@ -2599,7 +2625,6 @@ function setSourceType(type) {
     const urlInput = document.getElementById('job_url');
     const deviceSelect = document.getElementById('device_path');
     const refreshBtn = document.getElementById('device-refresh-btn');
-    const sourceModeGroup = document.getElementById('source-mode-group');
     
     if (type === 'device') {
         networkBtn.classList.remove('active');
@@ -2608,7 +2633,6 @@ function setSourceType(type) {
         urlInput.removeAttribute('required');
         deviceSelect.style.display = '';
         refreshBtn.style.display = '';
-        if (sourceModeGroup) sourceModeGroup.style.display = 'none';
         refreshDevices('device_path');
     } else {
         deviceBtn.classList.remove('active');
@@ -2617,11 +2641,29 @@ function setSourceType(type) {
         refreshBtn.style.display = 'none';
         urlInput.style.display = '';
         urlInput.setAttribute('required', '');
-        if (sourceModeGroup) sourceModeGroup.style.display = '';
     }
+    updateCreateSourceHints();
     // Clear preview results
     document.getElementById('test-result').innerHTML = '';
     document.getElementById('device-test-result').innerHTML = '';
+}
+
+/**
+ * Hide the HTTP source-kind selector for sources where it does not apply
+ * (local cameras and YouTube live streams) and explain what YouTube expects.
+ */
+function updateCreateSourceHints() {
+    const urlInput = document.getElementById('job_url');
+    const sourceModeGroup = document.getElementById('source-mode-group');
+    if (!urlInput) return;
+
+    const youtube = _createSourceType !== 'device' && isYouTubeUrl(urlInput.value);
+    if (sourceModeGroup) {
+        sourceModeGroup.style.display = (_createSourceType === 'device' || youtube) ? 'none' : '';
+    }
+    urlInput.placeholder = youtube
+        ? 'https://www.youtube.com/watch?v=…'
+        : (_createSourceType === 'device' ? '' : 'http://, rtsp:// or a YouTube live URL');
 }
 
 async function refreshDevices(selectId) {
@@ -5670,6 +5712,7 @@ async function duplicateJob(jobId) {
         } else {
             setSourceType('network');
             document.getElementById('job_url').value = job.url;
+            updateCreateSourceHints();
         }
         const dupSourceModeEl = document.getElementById('source_mode');
         if (dupSourceModeEl) dupSourceModeEl.value = job.source_mode || 'auto';

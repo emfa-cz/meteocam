@@ -33,7 +33,7 @@ from ..helpers.file_helpers import (
     sanitize_directory_name, validate_path_within,
 )
 from ..helpers.slug_helpers import make_job_slug
-from ..helpers.url_helpers import redact_url_credentials
+from ..helpers.url_helpers import redact_url_credentials, is_youtube_url
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -629,6 +629,19 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.end_datetime is not None:
             schedule_changed = True
         
+        # A partial PATCH may send only the URL or only the stream type. Check
+        # the resulting combination against the stored row so a YouTube page
+        # can never end up configured as a plain HTTP source (or vice versa).
+        effective_url = job_update.url if job_update.url is not None else current_job['url']
+        effective_type = (job_update.stream_type.value
+                          if job_update.stream_type is not None
+                          else current_job['stream_type'])
+        if (effective_type == 'youtube') != is_youtube_url(effective_url):
+            raise HTTPException(
+                status_code=400,
+                detail="YouTube URLs require stream_type 'youtube', and other stream types require a non-YouTube URL",
+            )
+
         if not updates and job_update.tag_ids is None and job_update.dashboard_enabled is None:
             raise HTTPException(status_code=400, detail="No updates provided")
         

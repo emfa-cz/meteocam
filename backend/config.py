@@ -34,6 +34,11 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 # FFMPEG settings
 FFMPEG_TIMEOUT = int(os.getenv("FFMPEG_TIMEOUT", 30))
 
+# YouTube live streams are resolved to a temporary direct media URL with
+# yt-dlp before ffmpeg grabs a frame. Extraction does its own network round
+# trips, so it gets a more generous timeout than a plain HTTP snapshot.
+YOUTUBE_RESOLVE_TIMEOUT = int(os.getenv("YOUTUBE_RESOLVE_TIMEOUT", 60))
+
 # Video build watchdog: if a video-build ffmpeg process produces no stderr
 # output at all for this many seconds, it's considered hung (e.g. deadlocked
 # on a corrupted frame) and is killed so it can't block a background-task
