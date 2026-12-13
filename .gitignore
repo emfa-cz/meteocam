@@ -56,6 +56,10 @@ Thumbs.db
 *.log
 
 # Docker
+# Machine-specific compose overrides (volumes, TZ, memory limit) are loaded
+# automatically by `docker compose` and must not be tracked, so `git pull`
+# never conflicts with them.
+/docker-compose.override.yml
 
 # Test images
 /backend/test_images/

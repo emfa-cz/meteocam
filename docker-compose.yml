@@ -24,11 +24,16 @@ services:
       - ${PWD}/backend:/app/backend:z
       # - ${PWD}/imports:/imports  # Optional: enable server path imports
     # Security: Resource limits
+    # CPU is intentionally unlimited: the kernel shares all cores between the
+    # container and the host, so a long encode can't take the machine down.
+    # Memory IS capped so a runaway build/overlay gets OOM-killed inside the
+    # container (and restarted) instead of triggering the host OOM killer.
+    # Raise it to ~host RAM minus 1-1.5 GB (or override it in a git-ignored
+    # docker-compose.override.yml — see README).
     deploy:
       resources:
         limits:
-          cpus: '2' # Limit to 2 CPU cores, adjust as needed
-          memory: 2G # Limit to 2GB RAM, adjust as needed
+          memory: 2G
     # Security: Drop unnecessary capabilities
     cap_drop:
       - ALL

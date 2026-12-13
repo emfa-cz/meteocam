@@ -283,17 +283,43 @@ services:
 
 ### Resource Limits
 
-The compose file limits the container to 2 CPU cores and 2 GB of RAM via
-`deploy.resources.limits`. Video encoding is the most resource-intensive
-operation — raise these values if you build large or frequent videos:
+The default compose file caps the container at 2 GB of RAM via
+`deploy.resources.limits` and leaves the CPU limit unset (a container with no
+`cpus` limit uses as many cores as the host gives it; the Linux scheduler
+shares them with the OS, so an encode cannot take the machine down). Video
+encoding is the most memory-hungry operation — raise the memory limit if you
+build large or frequent videos. Leave at least 1–1.5 GB of the host's RAM for
+the OS and Docker itself:
 
 ```yaml
     deploy:
       resources:
         limits:
-          cpus: '4'
-          memory: 4G
+          memory: 6G   # ~host RAM minus 1-1.5 GB
 ```
+
+For a machine-specific setup (different volumes, timezone, a bigger memory
+limit), put the overrides in a `docker-compose.override.yml` next to the main
+file. Compose merges it automatically and it is git-ignored, so `git pull`
+never conflicts with it:
+
+```yaml
+services:
+  meteocam:
+    environment:
+      - TZ=Europe/Prague
+    volumes:
+      - /mnt/nas/captures:/captures:z
+      - /mnt/nas/timelapses:/timelapses:z
+    deploy:
+      resources:
+        limits:
+          memory: 12G
+```
+
+Check the merged result with `docker compose config` before starting;
+`docker inspect meteocam --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}'`
+confirms the applied limits (`NanoCpus=0` means no CPU limit).
 
 **Note:** `deploy.resources.limits` is honoured outside of Swarm mode by the
 Compose v2 CLI (`docker compose`). The legacy standalone `docker-compose` v1
