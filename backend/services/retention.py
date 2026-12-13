@@ -133,9 +133,21 @@ def count_expired_captures(job_id: int, cutoff_iso: str) -> int:
 
 
 def _job_has_build_in_progress(cursor, job_id: int) -> bool:
-    """True if any video for this job is still being processed."""
+    """True if this job's video build is rendering or waiting in the queue.
+
+    A queued auto-build has no processed-video row yet, so the job's
+    auto_build_in_progress flag must be checked as well. Otherwise a retention
+    sweep that runs while the build waits behind other renders could delete
+    the very snapshots it was queued to render.
+    """
     cursor.execute(
         "SELECT 1 FROM processed_videos WHERE job_id = ? AND status = 'processing' LIMIT 1",
+        (job_id,)
+    )
+    if cursor.fetchone() is not None:
+        return True
+    cursor.execute(
+        "SELECT 1 FROM jobs WHERE id = ? AND auto_build_in_progress = 1 LIMIT 1",
         (job_id,)
     )
     return cursor.fetchone() is not None

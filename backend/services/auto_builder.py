@@ -2,6 +2,7 @@
 Auto-build service — automatically generates timelapse videos on a schedule
 """
 import os
+import queue
 import re
 import logging
 import threading
@@ -17,6 +18,14 @@ from .notifications import send_event
 from .text_overlay import job_overlay_config, overlay_target
 
 logger = logging.getLogger(__name__)
+
+# Auto-builds are rendered one at a time. Each due job is queued together with
+# the capture window that was computed when it became due: waiting behind other
+# renders must never move that window forward, otherwise a midnight build that
+# starts at 03:00 because of a backlog would silently skip a day of snapshots.
+_build_queue: "queue.Queue[Optional[dict]]" = queue.Queue()
+_worker_lock = threading.Lock()
+_worker_thread: Optional[threading.Thread] = None
 
 
 def reset_stuck_auto_builds():
@@ -56,12 +65,58 @@ def check_auto_builds():
                 if cursor.rowcount == 0:
                     continue  # Another thread already claimed it
 
-            thread = threading.Thread(
-                target=_run_auto_build,
-                args=(job, now),
-                daemon=True
+            # Freeze the window at the moment the build became due. The queue
+            # may delay the actual render; the selected snapshots must not move.
+            try:
+                start_time, end_time = _get_auto_build_window(job, now)
+                _ensure_worker()
+                _build_queue.put({
+                    'job': job,
+                    'now': now,
+                    'window': (start_time, end_time),
+                })
+            except Exception as e:
+                logger.error(
+                    f"Could not queue auto-build for job {job['id']}: {e}",
+                    exc_info=True,
+                )
+                with get_db() as conn:
+                    conn.execute(
+                        "UPDATE jobs SET auto_build_in_progress = 0 WHERE id = ?",
+                        (job['id'],)
+                    )
+
+
+def _ensure_worker() -> None:
+    """Start the single serial auto-build worker if it is not running."""
+    global _worker_thread
+    with _worker_lock:
+        if _worker_thread is not None and _worker_thread.is_alive():
+            return
+        _worker_thread = threading.Thread(
+            target=_auto_build_worker,
+            name="auto-build-worker",
+            daemon=True,
+        )
+        _worker_thread.start()
+
+
+def _auto_build_worker() -> None:
+    """Render queued auto-builds sequentially, one completion at a time."""
+    while True:
+        request = _build_queue.get()
+        try:
+            if request is None:
+                return
+            _run_auto_build(
+                request['job'],
+                request['now'],
+                window=request['window'],
             )
-            thread.start()
+        except Exception as e:
+            logger.error(f"Auto-build worker error: {e}", exc_info=True)
+        finally:
+            _build_queue.task_done()
 
 
 def _is_auto_build_due(job: dict, now: datetime) -> bool:
@@ -174,9 +229,14 @@ def get_next_auto_build_at(job: dict) -> Optional[str]:
     return to_iso(last_build_dt + interval)
 
 
-def _run_auto_build(job: dict, now: datetime):
-    """Execute an auto-build for a job. Runs in a daemon thread.
-    The in_progress flag is already set before this function is called."""
+def _run_auto_build(job: dict, now: datetime,
+                    window: Optional[tuple[str, str]] = None):
+    """Execute an auto-build for a job.
+
+    The in_progress flag is already set before this function is called. When
+    the build went through the queue, `window` carries the capture range that
+    was fixed when the build became due, so render delays cannot shift it.
+    """
     job_id = job['id']
     job_name = job['name']
     success = False
@@ -185,7 +245,10 @@ def _run_auto_build(job: dict, now: datetime):
     try:
         logger.info(f"Auto-build starting for job {job_id} ({job_name})")
 
-        start_time, end_time = _get_auto_build_window(job, now)
+        if window is not None:
+            start_time, end_time = window
+        else:
+            start_time, end_time = _get_auto_build_window(job, now)
 
         # Use the same half-open range as process_video: captures exactly on
         # the start boundary belong to the previous build, not this one. Keep

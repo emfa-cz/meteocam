@@ -571,6 +571,11 @@ Specific Time** (e.g. `23:15`) switches the job to a wall-clock schedule:
 - **Next Auto-Build** in the job sidebar shows the upcoming build moment
 - Clearing the time reverts the job to interval-based builds
 
+Auto-builds render **one at a time**. When several jobs are due together they
+queue, and each build keeps the capture window it was due for — waiting behind
+another render (e.g. a midnight build starting at 03:00) never shifts it to
+newer snapshots.
+
 A daily build shortly after your capture window closes is a good default.
 
 ### Snapshot Retention
@@ -583,7 +588,8 @@ A daily build shortly after your capture window closes is a good default.
 - Favourites are **never** auto-deleted — a favourite is an explicit
   "keep this one"
 - Snapshots still needed by a pending auto-build are protected, and jobs with
-  a build in progress are skipped, so a render can't lose its input frames
+  a build in progress (or queued for one) are skipped, so a render can't lose
+  its input frames
 - **Run Cleanup Now** in the job detail runs the sweep immediately; the API
   exposes `GET /api/jobs/{id}/retention` and
   `POST /api/jobs/{id}/retention/purge`
