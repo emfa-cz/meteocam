@@ -69,7 +69,7 @@ def capture_image(job: Dict[str, Any], force: bool = False) -> tuple[bool, Optio
             cursor.execute("SELECT capture_count FROM jobs WHERE id = ?", (job['id'],))
             row = cursor.fetchone()
             if row is None:
-                return (False, f"Job {job['id']} no longer exists")
+                return (False, f"Job {job['id']} no longer exists", False)
             capture_count = row[0]
         
         # Generate filename and hierarchical path structure

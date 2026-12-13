@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 @contextmanager
 def get_db():
     """Context manager for database connections"""
-    conn = sqlite3.connect(config.DATABASE_PATH)
+    conn = sqlite3.connect(
+        config.DATABASE_PATH,
+        timeout=config.DATABASE_BUSY_TIMEOUT,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")

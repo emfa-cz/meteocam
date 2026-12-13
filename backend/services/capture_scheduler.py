@@ -7,8 +7,9 @@ import time
 from typing import Dict
 from datetime import datetime
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
+from .. import config
 from ..database import get_db, dict_from_row
 from ..utils import get_now, to_iso, parse_iso
 from .image_capture import capture_image
@@ -30,16 +31,85 @@ class CaptureScheduler:
         self.thread = None
         self.scheduled_captures: Dict[int, datetime] = {}  # job_id -> next scheduled capture time (in-memory queue)
         self.failure_counts: Dict[int, int] = {}  # Track consecutive failures per job
-        self.captures_in_progress: set = set()  # Track job_ids currently being captured to prevent duplicates
-        self.executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="capture-worker")  # Parallel capture execution
+        # job_id -> (monotonic start time, job name); prevents duplicate
+        # captures of the same job while one is running.
+        self.captures_in_progress: Dict[int, tuple] = {}
+        self.executor = ThreadPoolExecutor(
+            max_workers=max(2, config.CAPTURE_MAX_WORKERS),
+            thread_name_prefix="capture-worker",
+        )  # Parallel capture execution
         self._lock = threading.Lock()  # Lock for thread-safe operations on shared data
         self.stale_notified: set = set()  # job_ids already alerted as stale (cleared on a fresh capture)
         self.disk_low_notified = False  # storage-guard alert fired for the current low-space episode
-    
+
+    def _capture_stuck_after_seconds(self) -> float:
+        """How long an in-progress marker may live before it is abandoned.
+
+        A normal capture is bounded by FFMPEG_TIMEOUT (plus
+        YOUTUBE_RESOLVE_TIMEOUT for a YouTube source) and the short bookkeeping
+        work after it. Anything older than twice that means the worker never
+        reached its cleanup — e.g. it was killed by the kernel (OOM) or the
+        thread died mid-write.
+        """
+        timeout = max(config.FFMPEG_TIMEOUT, 1) + max(config.YOUTUBE_RESOLVE_TIMEOUT, 0)
+        return max(300.0, 2.0 * timeout)
+
+    def _is_capture_stuck(self, started_monotonic: float) -> bool:
+        return (time.monotonic() - started_monotonic) > self._capture_stuck_after_seconds()
+
     def is_capture_in_progress(self, job_id: int) -> bool:
-        """Check if a capture is currently in progress for a given job"""
+        """Check if a capture is currently in progress for a given job.
+
+        A marker older than the stuck-capture window is ignored (and reclaimed
+        by the scheduler loop) so a crashed worker cannot block a job forever.
+        """
         with self._lock:
-            return job_id in self.captures_in_progress
+            entry = self.captures_in_progress.get(job_id)
+            if entry is None:
+                return False
+            return not self._is_capture_stuck(entry[0])
+
+    def _mark_capture_started(self, job: dict) -> None:
+        with self._lock:
+            self.captures_in_progress[job['id']] = (time.monotonic(), job.get('name') or '')
+
+    def _mark_capture_finished(self, job_id: int) -> None:
+        with self._lock:
+            self.captures_in_progress.pop(job_id, None)
+
+    def _reclaim_stuck_captures(self) -> None:
+        """Release in-progress markers left behind by a worker that never
+        reached its cleanup.
+
+        Without this a single failed finalization (exception while writing the
+        schedule back to SQLite, a killed thread, ...) leaves the job marked
+        'in progress' forever: the scheduler silently skips every subsequent
+        capture for it, the UI still shows the job as Active with a fresh
+        'Next Capture', and only restarting the whole service clears it. This
+        reclaims those markers so capturing resumes on its own.
+        """
+        with self._lock:
+            stuck = [
+                (job_id, name, time.monotonic() - started)
+                for job_id, (started, name) in self.captures_in_progress.items()
+                if self._is_capture_stuck(started)
+            ]
+            for job_id, _name, _age in stuck:
+                self.captures_in_progress.pop(job_id, None)
+
+        for job_id, name, age in stuck:
+            logger.error(
+                f"Reclaiming stuck capture for job {job_id} ({name}): "
+                f"no worker finished it for {age / 60:.1f} min; a new capture will be attempted"
+            )
+            try:
+                add_event(
+                    f"Stuck capture for '{name}' recovered - a new snapshot will be attempted",
+                    "system",
+                    {"job_id": job_id, "stuck_minutes": round(age / 60)},
+                )
+            except Exception as e:
+                logger.error(f"Could not record stuck-capture event for job {job_id}: {e}")
     
     def start(self):
         """Start the scheduler thread"""
@@ -207,6 +277,10 @@ class CaptureScheduler:
         # PHASE 1: Update job statuses (sleeping/active/completed)
         for job in jobs:
             self._update_job_status(job, now)
+
+        # PHASE 1.5: Release in-progress markers whose worker never finished,
+        # so a crashed capture cannot silently block a job until a restart.
+        self._reclaim_stuck_captures()
         
         # Storage guard: pause capturing and auto-builds while the captures
         # volume is below the configured free-space minimum. The retention and
@@ -248,20 +322,20 @@ class CaptureScheduler:
                 continue
             
             # Only capture if not already in progress
-            with self._lock:
-                if job_id not in self.captures_in_progress:
-                    jobs_to_capture.append(job)
-                    self.captures_in_progress.add(job_id)
-                    logger.debug(f"Job {job_id} ({job['name']}) ready for capture (scheduled: {to_iso(scheduled_time)})")
-                else:
-                    logger.info(f"Job {job_id} ({job['name']}): Skipped capture (already in progress)")
+            if not self.is_capture_in_progress(job_id):
+                jobs_to_capture.append(job)
+                self._mark_capture_started(job)
+                logger.debug(f"Job {job_id} ({job['name']}) ready for capture (scheduled: {to_iso(scheduled_time)})")
+            else:
+                logger.debug(f"Job {job_id} ({job['name']}): Skipped capture (already in progress)")
         
         # PHASE 3: Execute captures in parallel
         if jobs_to_capture:
             self._execute_captures_parallel(jobs_to_capture, now)
 
-        # PHASE 3.5: Alert on active jobs that went quiet (after captures, so
-        # a freshly captured frame re-arms the alert first)
+        # PHASE 3.5: Alert on active jobs that went quiet. Captures run in the
+        # background now, so a successful one re-arms its alert when it
+        # finishes rather than before this pass.
         try:
             self._check_stale_captures(now)
         except Exception as e:
@@ -355,36 +429,57 @@ class CaptureScheduler:
                 continue
 
             self.stale_notified.add(job_id)
+            in_progress = self.is_capture_in_progress(job_id)
+            suffix = " (a capture attempt is still marked in progress)" if in_progress else ""
             logger.warning(
                 f"Job {job_id} ({job_name}): no new snapshot for "
-                f"{age_minutes:.0f} min (threshold {minutes} min)"
+                f"{age_minutes:.0f} min (threshold {minutes} min){suffix}"
             )
             send_event('stale_capture', job_name, job_id,
                        error_message=f"{age_minutes:.0f} minutes")
             add_event(
                 f"Stale capture: no new snapshot from '{job_name}' for "
-                f"{age_minutes:.0f} minutes",
-                "job", {"job_id": job_id, "stale_minutes": minutes},
+                f"{age_minutes:.0f} minutes{suffix}",
+                "job", {"job_id": job_id, "stale_minutes": minutes,
+                        "in_progress": in_progress},
             )
 
     def _execute_captures_parallel(self, jobs: list, capture_time: datetime):
-        """Execute multiple captures in parallel using ThreadPoolExecutor"""
+        """Submit captures to the worker pool without blocking the loop.
+
+        The scheduler used to wait here for every submitted capture. That made
+        the whole schedule hostage to the slowest source (an RTSP camera that
+        needed the full FFMPEG_TIMEOUT, a YouTube resolve, ...): other jobs'
+        captures were delayed by every slow capture, and a capture that never
+        returned also stopped the loop from ever reaping it. Each worker
+        finalizes its own schedule state and `captures_in_progress` keeps a
+        second capture for the same job from starting meanwhile.
+        """
+        if not jobs:
+            return
         logger.debug(f"Executing {len(jobs)} capture(s) in parallel")
-        
-        # Submit all capture tasks
-        future_to_job = {
-            self.executor.submit(self._execute_single_capture, job, capture_time): job
-            for job in jobs
-        }
-        
-        # Wait for all captures to complete
-        for future in as_completed(future_to_job):
-            job = future_to_job[future]
+
+        for job in jobs:
             try:
-                future.result()  # This will raise any exceptions that occurred
+                future = self.executor.submit(self._execute_single_capture, job, capture_time)
             except Exception as e:
-                logger.error(f"Capture task failed for job {job['id']}: {e}", exc_info=True)
-    
+                # Submission failed (pool shutting down / out of resources):
+                # don't leave the job marked in progress forever.
+                self._mark_capture_finished(job['id'])
+                logger.error(f"Could not schedule capture for job {job['id']}: {e}", exc_info=True)
+                continue
+            future.add_done_callback(
+                lambda fut, job=job: self._log_capture_task_failure(fut, job)
+            )
+
+    @staticmethod
+    def _log_capture_task_failure(future, job: dict):
+        """Surface an exception that escaped a capture task."""
+        try:
+            future.result()
+        except Exception as e:
+            logger.error(f"Capture task failed for job {job['id']}: {e}", exc_info=True)
+
     def _execute_single_capture(self, job: dict, capture_time: datetime):
         """Execute a single capture and update the schedule"""
         job_id = job['id']
@@ -444,51 +539,66 @@ class CaptureScheduler:
                 if consecutive_failures == threshold:
                     send_event('warning', job['name'], job_id, consecutive_failures, str(e))
         finally:
-            # Calculate next capture using context-aware calculator
-            with get_db() as conn:
-                cursor = conn.cursor()
-                cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
-                row = cursor.fetchone()
-                if row:
-                    job = dict_from_row(row)
-                    
-                    # Only advance last_captured_at when a snapshot was actually
-                    # written — an unchanged static image is not a new capture.
-                    if captured:
-                        cursor.execute(
-                            "UPDATE jobs SET last_captured_at = ? WHERE id = ?",
-                            (to_iso(capture_time), job_id)
-                        )
-                        job['last_captured_at'] = to_iso(capture_time)
-                    
-                    # Calculate next state (no pending capture now - we just captured)
-                    new_status, next_capture, reason = calculate_job_state(job, capture_time, pending_capture_time=None)
-                    
-                    # Update database
-                    cursor.execute(
-                        "UPDATE jobs SET status = ?, next_scheduled_capture_at = ?, updated_at = ? WHERE id = ?",
-                        (new_status, to_iso(next_capture) if next_capture else None, to_iso(capture_time), job_id)
-                    )
-                    
-                    # Send deferred notifications now that we know the final status
-                    if new_status == 'completed' and job.get('status') != 'completed':
-                        send_event('completed', job['name'], job_id)
-                        add_event(f"Job '{job['name']}' completed", "job", {"job_id": job_id})
-                        self.failure_counts.pop(job_id, None)
-                    elif was_in_warning:
-                        send_event('recovered', job['name'], job_id)
-                    
-                    # Update in-memory queue
-                    if new_status == 'active' and next_capture:
-                        self.scheduled_captures[job_id] = next_capture
-                        logger.debug(f"Job {job_id} next capture at {to_iso(next_capture)}")
-                    else:
-                        self.scheduled_captures.pop(job_id, None)
-                        logger.info(f"Job {job_id} status: {new_status}")
-            
-            # Remove from in-progress set
-            with self._lock:
-                self.captures_in_progress.discard(job_id)
+            # Finalizing the schedule must never keep the job out of the queue.
+            # An exception here used to skip the `captures_in_progress` cleanup
+            # below and silently freeze the job until a full restart.
+            try:
+                self._finalize_capture(job_id, job['name'], capture_time,
+                                       captured, was_in_warning)
+            except Exception as e:
+                logger.error(
+                    f"Failed to persist scheduling state for job {job_id} "
+                    f"after a capture: {e}",
+                    exc_info=True,
+                )
+            finally:
+                self._mark_capture_finished(job_id)
+
+    def _finalize_capture(self, job_id: int, job_name: str, capture_time: datetime,
+                          captured: bool, was_in_warning: bool):
+        """Record the capture outcome and schedule the job's next capture."""
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+            row = cursor.fetchone()
+            if not row:
+                return
+            job = dict_from_row(row)
+
+            # Only advance last_captured_at when a snapshot was actually
+            # written — an unchanged static image is not a new capture.
+            if captured:
+                cursor.execute(
+                    "UPDATE jobs SET last_captured_at = ? WHERE id = ?",
+                    (to_iso(capture_time), job_id)
+                )
+                job['last_captured_at'] = to_iso(capture_time)
+
+            # Calculate next state (no pending capture now - we just captured)
+            new_status, next_capture, reason = calculate_job_state(
+                job, capture_time, pending_capture_time=None)
+
+            # Update database
+            cursor.execute(
+                "UPDATE jobs SET status = ?, next_scheduled_capture_at = ?, updated_at = ? WHERE id = ?",
+                (new_status, to_iso(next_capture) if next_capture else None, to_iso(capture_time), job_id)
+            )
+
+            # Send deferred notifications now that we know the final status
+            if new_status == 'completed' and job.get('status') != 'completed':
+                send_event('completed', job_name, job_id)
+                add_event(f"Job '{job_name}' completed", "job", {"job_id": job_id})
+                self.failure_counts.pop(job_id, None)
+            elif was_in_warning:
+                send_event('recovered', job_name, job_id)
+
+            # Update in-memory queue
+            if new_status == 'active' and next_capture:
+                self.scheduled_captures[job_id] = next_capture
+                logger.debug(f"Job {job_id} next capture at {to_iso(next_capture)}")
+            else:
+                self.scheduled_captures.pop(job_id, None)
+                logger.info(f"Job {job_id} status: {new_status}")
 
 
 # Singleton instance

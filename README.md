@@ -275,6 +275,8 @@ services:
 | `FFMPEG_TIMEOUT` | `10` | Timeout in seconds for a single ffmpeg frame capture. |
 | `YOUTUBE_RESOLVE_TIMEOUT` | `60` | Timeout in seconds for `yt-dlp` to resolve a YouTube live page into a playable stream URL (YouTube sources only). |
 | `VIDEO_BUILD_STALL_TIMEOUT` | `120` | Kill a video build if ffmpeg produces no output for this many seconds (detects a hung build, not total build duration). |
+| `CAPTURE_MAX_WORKERS` | `8` | How many captures may run at once. Keep it at least as high as your camera count so a slow source can't starve the others. |
+| `DATABASE_BUSY_TIMEOUT` | `30` | Seconds a database write may wait for SQLite's write lock before failing. Raise it if captures fail with "database is locked" while builds run. |
 | `VERSION_CHECK` | `true` | Set to `false` to disable the outbound GitHub release check made when the Settings page loads. |
 | `ADMIN_PASSWORD` | *(generated)* | Web-interface password. When set, it is applied on every start — also the recovery path if you forget the password. When unset, a random password is generated once and printed to the container log. |
 | `SESSION_MAX_AGE_DAYS` | `30` | How many days a browser stays signed in before the password is required again. |

@@ -34,6 +34,17 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 # FFMPEG settings
 FFMPEG_TIMEOUT = int(os.getenv("FFMPEG_TIMEOUT", 30))
 
+# How many captures may run at once. Each job can still have only one capture
+# in flight; the pool size bounds how many different jobs can capture in
+# parallel. It should be at least the number of cameras so a slow source never
+# starves the others.
+CAPTURE_MAX_WORKERS = int(os.getenv("CAPTURE_MAX_WORKERS", 8))
+
+# SQLite write-lock wait. Concurrent captures, auto-builds and the retention
+# sweep all write to the same database; a short default (5 s) made captures
+# fail with "database is locked" while a build or cleanup held the lock.
+DATABASE_BUSY_TIMEOUT = float(os.getenv("DATABASE_BUSY_TIMEOUT", 30))
+
 # YouTube live streams are resolved to a temporary direct media URL with
 # yt-dlp before ffmpeg grabs a frame. Extraction does its own network round
 # trips, so it gets a more generous timeout than a plain HTTP snapshot.

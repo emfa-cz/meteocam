@@ -12,6 +12,8 @@ services:
       # - PORT=8080 # Set custom port
       # - FFMPEG_TIMEOUT=10 # Set custom ffmpeg timeout in seconds
       # - VIDEO_BUILD_STALL_TIMEOUT=120 # Kill a video build if ffmpeg produces no output for this many seconds (hung/stalled process)
+      # - CAPTURE_MAX_WORKERS=8 # How many cameras may capture at the same time (>= number of jobs)
+      # - DATABASE_BUSY_TIMEOUT=30 # Seconds to wait for SQLite's write lock before a capture write fails
     ports:
       - "8080:8080"
     volumes:
