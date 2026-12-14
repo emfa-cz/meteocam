@@ -376,6 +376,22 @@ def _run_auto_build(job: dict, now: datetime,
             logger.info(f"Auto-build completed for job {job_id} ({job_name}): video_ids={video_ids}")
             send_event('auto_build_complete', job_name, job_id)
             add_event(f"Auto-build completed for '{job_name}'", "video", {"job_id": job_id, "video_ids": video_ids})
+
+            # Optional YouTube auto-upload. Only the primary variant is
+            # uploaded (a 'both' overlay target also renders an overlay twin),
+            # so one build yields one YouTube video.
+            if job.get('youtube_upload_enabled') and video_ids:
+                try:
+                    from .youtube_upload import enqueue_upload, is_configured
+                    if is_configured():
+                        enqueue_upload(video_ids[0])
+                    else:
+                        logger.info(
+                            f"Auto-build {job_id}: YouTube upload is enabled but OAuth "
+                            f"credentials are not configured; skipping upload"
+                        )
+                except Exception as e:
+                    logger.warning(f"Could not queue YouTube upload for auto-build {job_id}: {e}")
         else:
             logger.warning(f"Auto-build failed for job {job_id} ({job_name}): failed video_ids={failed_ids}")
             send_event('auto_build_failed', job_name, job_id)

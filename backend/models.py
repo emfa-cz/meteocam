@@ -78,10 +78,42 @@ class JobCreate(BaseModel):
     auto_build_encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$", description="Video encoder; 'auto' picks the best available hardware encoder")
     auto_build_target_seconds: int = Field(default=0, ge=0, le=86400, description="Target auto-build video length in seconds (0 = use the FPS setting)")
     storage_quota_mb: int = Field(default=0, ge=0, le=10_000_000, description="Delete oldest snapshots when a job exceeds this many MB (0 = unlimited)")
+    youtube_upload_enabled: bool = Field(default=False, description="Upload each completed auto-build to YouTube")
+    youtube_title_template: Optional[str] = Field(None, description="YouTube title template (empty uses the default)")
+    youtube_description_template: Optional[str] = Field(None, description="YouTube description template (empty uses the default)")
+    youtube_tags: str = Field(default="", description="Comma-separated YouTube tags")
+    youtube_category_id: str = Field(default="22", pattern=r"^\d{1,3}$", description="YouTube category ID")
+    youtube_privacy_status: str = Field(default="unlisted", pattern=r"^(public|unlisted|private)$")
+    youtube_playlist_id: Optional[str] = Field(None, max_length=64, description="Playlist to add uploaded videos to")
+    youtube_made_for_kids: bool = Field(default=False)
+    youtube_upload_thumbnail: bool = Field(default=True, description="Upload the video thumbnail as the YouTube thumbnail")
     source_width: Optional[int] = None
     source_height: Optional[int] = None
     tag_ids: Optional[List[int]] = None
     
+    @field_validator('youtube_title_template')
+    @classmethod
+    def check_youtube_title_template(cls, v):
+        from .helpers.youtube_templates import validate_youtube_template
+        err = validate_youtube_template(v, "YouTube title", 100, allow_empty=True)
+        if err:
+            raise ValueError(err)
+        return v
+
+    @field_validator('youtube_description_template')
+    @classmethod
+    def check_youtube_description_template(cls, v):
+        from .helpers.youtube_templates import validate_youtube_template
+        err = validate_youtube_template(v, "YouTube description", 5000, allow_empty=True)
+        if err:
+            raise ValueError(err)
+        return v
+
+    @field_validator('youtube_playlist_id')
+    @classmethod
+    def check_youtube_playlist_id(cls, v):
+        return (v.strip() if v else None) or None
+
     @field_validator('url')
     @classmethod
     def validate_url(cls, v):
@@ -197,6 +229,15 @@ class JobUpdate(BaseModel):
     auto_build_encoder: Optional[str] = Field(None, pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$")
     auto_build_target_seconds: Optional[int] = Field(None, ge=0, le=86400)
     storage_quota_mb: Optional[int] = Field(None, ge=0, le=10_000_000)
+    youtube_upload_enabled: Optional[bool] = None
+    youtube_title_template: Optional[str] = None
+    youtube_description_template: Optional[str] = None
+    youtube_tags: Optional[str] = None
+    youtube_category_id: Optional[str] = Field(None, pattern=r"^\d{1,3}$")
+    youtube_privacy_status: Optional[str] = Field(None, pattern=r"^(public|unlisted|private)$")
+    youtube_playlist_id: Optional[str] = Field(None, max_length=64)
+    youtube_made_for_kids: Optional[bool] = None
+    youtube_upload_thumbnail: Optional[bool] = None
     tag_ids: Optional[List[int]] = None
 
     @field_validator('url')
@@ -205,6 +246,29 @@ class JobUpdate(BaseModel):
         if v is not None and not v.startswith(('http://', 'https://', 'rtsp://', 'rtsps://', '/dev/video')):
             raise ValueError("URL must start with http://, https://, rtsp://, rtsps://, or /dev/video")
         return v
+
+    @field_validator('youtube_title_template')
+    @classmethod
+    def check_youtube_title_template(cls, v):
+        from .helpers.youtube_templates import validate_youtube_template
+        err = validate_youtube_template(v, "YouTube title", 100, allow_empty=True)
+        if err:
+            raise ValueError(err)
+        return v
+
+    @field_validator('youtube_description_template')
+    @classmethod
+    def check_youtube_description_template(cls, v):
+        from .helpers.youtube_templates import validate_youtube_template
+        err = validate_youtube_template(v, "YouTube description", 5000, allow_empty=True)
+        if err:
+            raise ValueError(err)
+        return v
+
+    @field_validator('youtube_playlist_id')
+    @classmethod
+    def check_youtube_playlist_id(cls, v):
+        return (v.strip() if v else None) or None
 
     @field_validator('auto_build_time')
     @classmethod
@@ -291,6 +355,15 @@ class JobResponse(BaseModel):
     auto_build_encoder: str = "auto"
     auto_build_target_seconds: int = 0
     storage_quota_mb: int = 0
+    youtube_upload_enabled: int = 0
+    youtube_title_template: Optional[str] = None
+    youtube_description_template: Optional[str] = None
+    youtube_tags: str = ""
+    youtube_category_id: str = "22"
+    youtube_privacy_status: str = "unlisted"
+    youtube_playlist_id: Optional[str] = None
+    youtube_made_for_kids: int = 0
+    youtube_upload_thumbnail: int = 1
     slug: str = ""
     source_width: Optional[int] = None
     source_height: Optional[int] = None
@@ -402,6 +475,10 @@ class VideoResponse(BaseModel):
     is_favorite: bool = False
     text_overlay: Optional[str] = None
     encoder: Optional[str] = None
+    youtube_upload_status: Optional[str] = None
+    youtube_video_id: Optional[str] = None
+    youtube_upload_error: Optional[str] = None
+    youtube_uploaded_at: Optional[str] = None
     tags: List[TagBrief] = []
 
 

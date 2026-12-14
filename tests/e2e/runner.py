@@ -27,6 +27,7 @@ from scenarios import (
     webhook,
     scheduler_completion,
     retention,
+    youtube_settings,
     cleanup,
 )
 

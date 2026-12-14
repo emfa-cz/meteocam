@@ -161,9 +161,12 @@ async def create_job(job: JobCreate):
                 capture_quality, capture_resolution, retention_days,
                 latitude, longitude, daylight_only, stale_alert_minutes,
                 source_width, source_height, source_mode,
+                youtube_upload_enabled, youtube_title_template, youtube_description_template,
+                youtube_tags, youtube_category_id, youtube_privacy_status,
+                youtube_playlist_id, youtube_made_for_kids, youtube_upload_thumbnail,
                 last_auto_build_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             job.name, job.url, job.stream_type.value,
             to_iso(job.start_datetime),
@@ -194,6 +197,15 @@ async def create_job(job: JobCreate):
             job.source_width,
             job.source_height,
             job.source_mode,
+            1 if job.youtube_upload_enabled else 0,
+            job.youtube_title_template,
+            job.youtube_description_template,
+            job.youtube_tags or '',
+            job.youtube_category_id or '22',
+            job.youtube_privacy_status or 'unlisted',
+            job.youtube_playlist_id or None,
+            1 if job.youtube_made_for_kids else 0,
+            1 if job.youtube_upload_thumbnail else 0,
             now_str if job.auto_build_enabled else None,
             now_str, now_str
         ))
@@ -572,6 +584,45 @@ async def update_job(job_id: int, job_update: JobUpdate):
         if job_update.storage_quota_mb is not None:
             updates.append("storage_quota_mb = ?")
             values.append(job_update.storage_quota_mb)
+
+        # YouTube auto-upload. Empty title/description templates are stored as
+        # NULL so the service can tell "use the built-in default" apart from an
+        # intentional override.
+        if job_update.youtube_upload_enabled is not None:
+            updates.append("youtube_upload_enabled = ?")
+            values.append(1 if job_update.youtube_upload_enabled else 0)
+
+        if 'youtube_title_template' in job_update.model_fields_set:
+            updates.append("youtube_title_template = ?")
+            values.append(job_update.youtube_title_template or None)
+
+        if 'youtube_description_template' in job_update.model_fields_set:
+            updates.append("youtube_description_template = ?")
+            values.append(job_update.youtube_description_template or None)
+
+        if job_update.youtube_tags is not None:
+            updates.append("youtube_tags = ?")
+            values.append(job_update.youtube_tags)
+
+        if job_update.youtube_category_id is not None:
+            updates.append("youtube_category_id = ?")
+            values.append(job_update.youtube_category_id)
+
+        if job_update.youtube_privacy_status is not None:
+            updates.append("youtube_privacy_status = ?")
+            values.append(job_update.youtube_privacy_status)
+
+        if 'youtube_playlist_id' in job_update.model_fields_set:
+            updates.append("youtube_playlist_id = ?")
+            values.append(job_update.youtube_playlist_id or None)
+
+        if job_update.youtube_made_for_kids is not None:
+            updates.append("youtube_made_for_kids = ?")
+            values.append(1 if job_update.youtube_made_for_kids else 0)
+
+        if job_update.youtube_upload_thumbnail is not None:
+            updates.append("youtube_upload_thumbnail = ?")
+            values.append(1 if job_update.youtube_upload_thumbnail else 0)
         
         # Opting a job's snapshot URL into public access is a deliberate,
         # security-relevant choice, so it's logged as an event too.

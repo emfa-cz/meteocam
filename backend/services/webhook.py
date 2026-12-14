@@ -100,6 +100,12 @@ def build_event_message(event: str, job_name: str, failure_count: int = 0,
     elif event == 'quota_cleanup':
         title = f"Storage Quota: {job_name}"
         message = f"Oldest snapshots were deleted from {job_name} to stay under its storage quota ({detail})."
+    elif event == 'youtube_upload_completed':
+        title = f"Uploaded to YouTube: {job_name}"
+        message = f"{job_name} was uploaded to YouTube. {detail}".strip()
+    elif event == 'youtube_upload_failed':
+        title = f"YouTube Upload Failed: {job_name}"
+        message = f"{job_name} could not be uploaded to YouTube. {error_message or detail}".strip()
     else:
         title = f"Meteocam: {job_name}"
         message = f"Event '{event}' for {job_name}."

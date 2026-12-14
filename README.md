@@ -44,6 +44,7 @@ Typical uses:
 - [Scheduling Guides](#scheduling-guides)
 - [Automated Builds and Snapshot Retention](#automated-builds-and-snapshot-retention)
 - [Text Overlay and Template Variables](#text-overlay-and-template-variables)
+- [Uploading to YouTube](#uploading-to-youtube)
 - [Live Cameras and Snapshot URLs](#live-cameras-and-snapshot-urls)
 - [Importing and Exporting](#importing-and-exporting)
 - [Webhooks and ntfy](#webhooks-and-ntfy)
@@ -106,6 +107,8 @@ Typical uses:
   software x264
 - Automated builds on an interval or pinned to a specific time of day
   (e.g. every night at 23:15)
+- Optional **YouTube auto-upload** — publish each finished auto-build to your
+  own channel (see [Uploading to YouTube](#uploading-to-youtube))
 - Automatic snapshot retention — delete captures older than a set number of
   days to bound disk usage, with favourites and pending build frames protected
 - GIF export with loop/single-play options
@@ -736,6 +739,103 @@ Examples:
 
 ---
 
+## Uploading to YouTube
+
+Meteocam can publish finished timelapse videos straight to your own YouTube
+channel. There are two ways to trigger an upload:
+
+- **Automatically** — enable **Upload Auto-Builds to YouTube** on a job and
+  every completed auto-build is uploaded (only the primary variant is uploaded
+  when the job's overlay render target is *both*).
+- **Manually** — open any completed video and click **Upload to YouTube**, or
+  retry a failed upload from the same page.
+
+Uploads run on their own serial queue in the background, so YouTube and network
+delays never hold up subsequent builds. Progress and the resulting link (or the
+error) are shown on the video's detail page, logged in the in-app event log, and
+reported through the `youtube_upload_completed` / `youtube_upload_failed`
+notifications.
+
+### YouTube setup (one-time)
+
+The YouTube Data API **cannot upload with a plain API key** — uploading requires
+an OAuth 2.0 client and a long-lived **refresh token**. This one-time setup
+takes a few minutes:
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/) and
+   create (or pick) a project.
+2. **APIs & Services → Library**, search for **YouTube Data API v3**, and click
+   **Enable**.
+3. **APIs & Services → OAuth consent screen**: choose **External**, give the app
+   a name, add your own Google account under **Test users**, and save. (You can
+   stay in *Testing* mode — you don't need to publish the app.)
+4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type: **Desktop app**.
+   - Copy the **Client ID** and **Client secret**.
+5. Generate a refresh token for the scope
+   `https://www.googleapis.com/auth/youtube`. The quickest way is Google's own
+   [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/):
+   - Click the gear icon and tick **Use your own OAuth credentials**, then paste
+     the client ID and secret.
+   - In the scope list, select **YouTube Data API v3 →
+     `https://www.googleapis.com/auth/youtube`**, click **Authorize APIs** and
+     sign in with the channel's Google account.
+   - Click **Exchange authorization code for tokens** and copy the
+     **Refresh token**.
+6. In Meteocam, open **Settings → YouTube Upload**, paste the **Client ID**,
+   **Client secret** and **Refresh token**, and click **Test Connection**. A
+   successful test reports the connected channel's name. Then **Save**.
+
+The refresh token is long-lived but Google invalidates it if you revoke access,
+change the account password (for apps in testing), or leave the app unused for
+long periods. If uploads start failing with an authentication error, repeat step
+5 and paste the new refresh token.
+
+### Per-job upload settings
+
+Each job has its own **YouTube Upload** section:
+
+- **Title** and **Description** are templates (leave empty for the defaults).
+- **Visibility** — `unlisted` (default), `public` or `private`.
+- **Category** — the YouTube category ID (`22` People & Blogs, `28` Science &
+  Technology, …).
+- **Tags** — comma-separated.
+- **Playlist ID** — optional; uploads are also added to this playlist. (Find a
+  playlist's ID in its URL: `...?list=PLxxxxxxxx`.)
+- **Use the timelapse thumbnail as the YouTube thumbnail** and **Made for
+  kids**.
+
+### YouTube template variables
+
+YouTube titles and descriptions use their own token set (they may contain
+spaces, punctuation and newlines, unlike capture file names). The date tokens
+describe the **snapshots**, not the render time, so a build that finishes at
+`00:05` for the previous day's captures still says that day:
+
+| Variable | Description | Example |
+|---|---|---|
+| `{job_name}` | Name of the job | `Sky Cam` |
+| `{video_name}` | Meteocam video name | `Sky Cam_auto_20261124` |
+| `{video_id}` | Meteocam video ID | `42` |
+| `{capture_date}` | Capture date, or a range | `24.11.2026` |
+| `{capture_date_iso}` | Capture date, ISO | `2026-11-24` |
+| `{capture_date_compact}` | Capture date, compact | `20261124` |
+| `{capture_start_date}` / `{capture_end_date}` | First / last capture date | `24.11.2026` |
+| `{date}`, `{time}`, `{datetime}` | First capture date/time | `2026-11-24`, `00:05` |
+| `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}` | Parts of the first capture time | `2026`, `11`, `24` |
+| `{frames}` / `{total_frames}` | Number of frames | `1600` |
+| `{duration}` / `{duration_seconds}` | Video length | `0:53` / `53.3` |
+| `{resolution}` | Video resolution | `1920x1080` |
+| `{fps}` | Video framerate | `30` |
+
+Multi-day builds render a date range (`{capture_date}` → `24.11.2026 - 25.11.2026`).
+
+Default title: `{job_name} - {capture_date}`. Default description:
+`Timelapse of {job_name} from {capture_date}.` followed by a frames/duration/
+resolution line.
+
+---
+
 ## Live Cameras and Snapshot URLs
 
 Every job exposes its **newest snapshot as a plain JPEG** at a stable URL,
@@ -859,6 +959,8 @@ Both channels share one event selection:
 | `retention_cleanup` | Expired snapshots were deleted by the retention sweep |
 | `quota_cleanup` | Oldest snapshots were trimmed because a job exceeded its storage quota |
 | `storage_low` | Free disk space fell below the configured minimum — capturing paused (high priority) |
+| `youtube_upload_completed` | An auto-build finished uploading to YouTube — the payload detail is the video URL |
+| `youtube_upload_failed` | An auto-upload failed (high priority) — the payload includes the error |
 
 ---
 
@@ -905,6 +1007,9 @@ you explicitly configure webhooks.
 - No telemetry or analytics. The only automatic outbound request is the
   GitHub release check triggered when the Settings page loads — disable it
   with `VERSION_CHECK=false`.
+- When YouTube upload is configured, Meteocam contacts Google/YouTube only to
+  refresh its OAuth token and upload finished videos; nothing is sent unless
+  you enable it (globally in Settings and per job).
 
 ---
 
@@ -1026,6 +1131,34 @@ curl -X PUT http://localhost:8080/api/settings/sunsethue \
 
 The same key can be validated with `POST /api/settings/sunsethue/test` and read
 back with `GET /api/settings/sunsethue`.
+
+**Store YouTube OAuth credentials and enable auto-upload for a job**
+
+```bash
+curl -X PUT http://localhost:8080/api/settings/youtube \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"client_id": "…apps.googleusercontent.com",
+       "client_secret": "…",
+       "refresh_token": "…"}'
+
+curl -X PATCH http://localhost:8080/api/jobs/1 \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "youtube_upload_enabled": true,
+    "youtube_title_template": "{job_name} - {capture_date}",
+    "youtube_description_template": "Timelapse of {job_name} from {capture_date}.",
+    "youtube_privacy_status": "unlisted",
+    "youtube_category_id": "28",
+    "youtube_tags": "timelapse, weather",
+    "youtube_playlist_id": "PLxxxxxxxx"
+  }'
+```
+
+Validate the credentials with `POST /api/settings/youtube/test` and read them
+back with `GET /api/settings/youtube`. Queue a single completed video with
+`POST /api/videos/{id}/youtube/upload` (also used to retry a failed upload).
 
 **Pin a job to the dashboard (max 3) and read the pinned cameras**
 
@@ -1202,6 +1335,7 @@ for that long.
 | Database | SQLite with WAL journaling |
 | Video processing | ffmpeg (frame capture, x264 encoding, GIF conversion) |
 | YouTube sources | yt-dlp (live-page resolution) |
+| YouTube upload | YouTube Data API v3 over OAuth 2.0 (stdlib HTTP, no extra dependency) |
 | Image processing | Pillow (thumbnails, text overlays) |
 | Container | Docker (`python:3.13-slim`, linux/amd64 + linux/arm64) |
 | Authentication | Web login (server-side sessions, admin/viewer roles) + API key |

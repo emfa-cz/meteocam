@@ -1767,6 +1767,44 @@ function renderJobWeatherSection(job) {
     `;
 }
 
+const YOUTUBE_CATEGORIES = [
+    ['22', 'People & Blogs'],
+    ['28', 'Science & Technology'],
+    ['19', 'Travel & Events'],
+    ['17', 'Sports'],
+    ['15', 'Pets & Animals'],
+    ['27', 'Education'],
+    ['24', 'Entertainment'],
+    ['10', 'Music'],
+    ['2', 'Autos & Vehicles'],
+    ['1', 'Film & Animation'],
+    ['25', 'News & Politics'],
+    ['26', 'Howto & Style'],
+];
+
+const YOUTUBE_PRIVACY = [
+    ['unlisted', 'Unlisted'],
+    ['public', 'Public'],
+    ['private', 'Private'],
+];
+
+/** <option> markup for the edit form's YouTube selects. */
+function youtubeSelectOptions(kind, selected) {
+    if (kind === 'privacy') {
+        const value = selected || 'unlisted';
+        return YOUTUBE_PRIVACY
+            .map(([v, label]) => `<option value="${v}" ${value === v ? 'selected' : ''}>${label}</option>`)
+            .join('');
+    }
+    // A stored category that isn't in our short list is preserved as-is.
+    const list = YOUTUBE_CATEGORIES.slice();
+    const value = selected || '22';
+    if (!list.some(([v]) => v === value)) list.push([value, `Category ${value}`]);
+    return list
+        .map(([v, label]) => `<option value="${v}" ${value === v ? 'selected' : ''}>${label}</option>`)
+        .join('');
+}
+
 function renderJobAutoBuildSection(job) {
     return `
         <div class="form-section">
@@ -1834,6 +1872,62 @@ function renderJobAutoBuildSection(job) {
                 </div>
                 <div id="edit-ab-overlay-container"></div>
                 ${job.last_auto_build_at ? `<small style="color: var(--text-secondary);">Last auto-build: ${formatDateTime(job.last_auto_build_at)}</small>` : ''}
+            </div>
+        </div>
+
+        <div class="form-section">
+            <div class="form-section-title">YouTube Upload</div>
+            <div class="form-group" style="margin-bottom: 1rem;">
+                <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0.5rem;">
+                    <input type="checkbox" id="edit_youtube_upload_enabled" ${job.youtube_upload_enabled ? 'checked' : ''} style="cursor: pointer;" onchange="toggleYoutubeFields('edit')">
+                    <span><strong>Upload Auto-Builds to YouTube</strong></span>
+                    <small style="color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">Every completed auto-build is published using the credentials in Settings</small>
+                </label>
+            </div>
+            <div id="edit-youtube-fields" class="toggle-fields ${job.youtube_upload_enabled ? '' : 'disabled'}" style="margin-bottom: 1rem; margin-left: 1.5rem;">
+                <div class="form-group" style="margin-bottom: 0.75rem;">
+                    <label>Title</label>
+                    <input type="text" id="edit_youtube_title_template" class="form-control" value="${escapeAttr(job.youtube_title_template || '')}" placeholder="{job_name} - {capture_date}">
+                    <small style="color: var(--text-secondary); display:block; margin-top:0.35rem;">
+                        Variables: {job_name} {capture_date} {capture_date_iso} {date} {time} {frames} {duration} {resolution} {fps} — leave empty for the default.
+                    </small>
+                </div>
+                <div class="form-group" style="margin-bottom: 0.75rem;">
+                    <label>Description</label>
+                    <textarea id="edit_youtube_description_template" class="form-control" rows="3" placeholder="Timelapse of {job_name} from {capture_date}.">${escapeHtml(job.youtube_description_template || '')}</textarea>
+                </div>
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label>Visibility</label>
+                        <select id="edit_youtube_privacy_status" class="form-control">
+                            ${youtubeSelectOptions('privacy', job.youtube_privacy_status)}
+                        </select>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label>Category</label>
+                        <select id="edit_youtube_category_id" class="form-control">
+                            ${youtubeSelectOptions('category', job.youtube_category_id)}
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group" style="margin-bottom: 0.75rem;">
+                    <label>Tags <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(comma-separated)</small></label>
+                    <input type="text" id="edit_youtube_tags" class="form-control" value="${escapeAttr(job.youtube_tags || '')}" placeholder="timelapse, weather">
+                </div>
+                <div class="form-group" style="margin-bottom: 0.75rem;">
+                    <label>Playlist ID <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(optional — uploads are added to this playlist)</small></label>
+                    <input type="text" id="edit_youtube_playlist_id" class="form-control" value="${escapeAttr(job.youtube_playlist_id || '')}" placeholder="PL…">
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                        <input type="checkbox" id="edit_youtube_upload_thumbnail" ${job.youtube_upload_thumbnail ? 'checked' : ''} style="cursor:pointer;">
+                        <span>Use the timelapse thumbnail as the YouTube thumbnail</span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; margin-top:0.5rem;">
+                        <input type="checkbox" id="edit_youtube_made_for_kids" ${job.youtube_made_for_kids ? 'checked' : ''} style="cursor:pointer;">
+                        <span>Made for kids</span>
+                    </label>
+                </div>
             </div>
         </div>
 
@@ -2190,6 +2284,7 @@ async function createJob(event) {
         storage_quota_mb: values.storage_quota_mb || 0,
         source_width: _nativeDimensions['capture_resolution']?.w || null,
         source_height: _nativeDimensions['capture_resolution']?.h || null,
+        ...readYoutubeFields(''),
         tag_ids: getSelectedTagIds('create-job-tags')
     };
     
@@ -2256,6 +2351,15 @@ function setupJobEditChangeTracking(originalJob) {
         'edit_storage_quota_mb',
         'edit_dashboard_enabled',
         'edit_snapshot_public',
+        'edit_youtube_upload_enabled',
+        'edit_youtube_title_template',
+        'edit_youtube_description_template',
+        'edit_youtube_tags',
+        'edit_youtube_category_id',
+        'edit_youtube_privacy_status',
+        'edit_youtube_playlist_id',
+        'edit_youtube_upload_thumbnail',
+        'edit_youtube_made_for_kids',
         'edit-ab-overlay-enabled',
         'edit-ab-overlay-target'
     ];
@@ -2425,6 +2529,33 @@ function toggleEditAutoBuildFields() {
     _overlayReflowAll();
 }
 
+// YouTube upload fields are gated by the job's upload toggle. context is
+// 'create' or 'edit' to pick the right field-group id.
+function toggleYoutubeFields(context) {
+    const checkboxId = context === 'edit' ? 'edit_youtube_upload_enabled' : 'youtube_upload_enabled';
+    const groupId = context === 'edit' ? 'edit-youtube-fields' : 'youtube-fields';
+    toggleFieldGroup(checkboxId, groupId);
+}
+
+// Read the YouTube upload fields for a job form. `prefix` is '' for the create
+// modal and 'edit' for the job-detail form.
+function readYoutubeFields(prefix) {
+    const p = prefix ? `${prefix}_` : '';
+    const val = id => (document.getElementById(id)?.value || '').trim();
+    const checked = id => !!document.getElementById(id)?.checked;
+    return {
+        youtube_upload_enabled: checked(`${p}youtube_upload_enabled`),
+        youtube_title_template: val(`${p}youtube_title_template`) || null,
+        youtube_description_template: val(`${p}youtube_description_template`) || null,
+        youtube_tags: val(`${p}youtube_tags`),
+        youtube_category_id: val(`${p}youtube_category_id`) || '22',
+        youtube_privacy_status: val(`${p}youtube_privacy_status`) || 'unlisted',
+        youtube_playlist_id: val(`${p}youtube_playlist_id`) || null,
+        youtube_upload_thumbnail: checked(`${p}youtube_upload_thumbnail`),
+        youtube_made_for_kids: checked(`${p}youtube_made_for_kids`)
+    };
+}
+
 /** Re-measure overlay WYSIWYG stages after their container becomes visible. */
 function _overlayReflowAll() {
     setTimeout(() => Object.keys(_overlayStates).forEach(p => _overlayPositionStage(p)), 80);
@@ -2570,7 +2701,8 @@ async function saveJobChanges(jobId) {
         retention_days: retentionDays,
         storage_quota_mb: storageQuotaMb,
         dashboard_enabled: document.getElementById('edit_dashboard_enabled')?.checked || false,
-        snapshot_public: document.getElementById('edit_snapshot_public')?.checked || false
+        snapshot_public: document.getElementById('edit_snapshot_public')?.checked || false,
+        ...readYoutubeFields('edit')
     };
     
     try {
@@ -3111,6 +3243,8 @@ async function loadVideoDetail(videoId) {
             progressContainer.id = 'video-detail-progress';
             meta.parentNode.insertBefore(progressContainer, meta);
         }
+        const youtubeActive = video.youtube_upload_status === 'pending'
+            || video.youtube_upload_status === 'uploading';
         if (video.status === 'processing') {
             progressContainer.innerHTML = `
                 <div style="margin-bottom: 1rem;">
@@ -3122,7 +3256,13 @@ async function loadVideoDetail(videoId) {
                         <div class="progress-fill" style="width:${video.progress}%;"></div>
                     </div>
                 </div>`;
-            // Auto-refresh while processing
+        } else {
+            progressContainer.innerHTML = youtubeActive
+                ? `<div style="margin-bottom:1rem;font-size:0.85rem;color:var(--text-secondary);">Uploading to YouTube…</div>`
+                : '';
+        }
+        // Auto-refresh while the build or its YouTube upload is in progress
+        if (video.status === 'processing' || youtubeActive) {
             if (!_videoDetailPollInterval) {
                 _videoDetailPollInterval = setInterval(() => {
                     const route = parseRoute();
@@ -3134,12 +3274,9 @@ async function loadVideoDetail(videoId) {
                     }
                 }, 3000);
             }
-        } else {
-            progressContainer.innerHTML = '';
-            if (_videoDetailPollInterval) {
-                clearInterval(_videoDetailPollInterval);
-                _videoDetailPollInterval = null;
-            }
+        } else if (_videoDetailPollInterval) {
+            clearInterval(_videoDetailPollInterval);
+            _videoDetailPollInterval = null;
         }
         
         // Build metadata in 3 dense rows of 4 columns each
@@ -3170,6 +3307,12 @@ async function loadVideoDetail(videoId) {
         metaHtml += `<dt>Quality</dt><dd>${video.quality}</dd><dt>Frames</dt><dd>${video.total_frames.toLocaleString()}</dd>`;
         
         meta.innerHTML = metaHtml;
+        
+        // YouTube upload state / action
+        const youtubeContainer = document.getElementById('video-detail-youtube');
+        if (youtubeContainer) {
+            youtubeContainer.innerHTML = renderVideoYoutubeBlock(video);
+        }
         
         // Build editable tags section for video
         const tagsContainer = document.getElementById('video-detail-tags');
@@ -3228,6 +3371,45 @@ function closeVideoDetail() {
         player.currentTime = 0;
     }
     navigateTo('/timelapses');
+}
+
+// YouTube upload state / action for a completed video's detail page.
+function renderVideoYoutubeBlock(video) {
+    if (!video || video.status !== 'completed') return '';
+    const status = video.youtube_upload_status;
+    const ytId = video.youtube_video_id;
+    const errorText = video.youtube_upload_error ? escapeHtml(video.youtube_upload_error) : '';
+    let inner;
+    if (status === 'completed' && ytId) {
+        inner = `<span style="color:var(--text-secondary);">On YouTube:</span> <a href="https://youtu.be/${encodeURIComponent(ytId)}" target="_blank" rel="noopener" style="color:var(--primary-color);">https://youtu.be/${escapeHtml(ytId)}</a>`;
+        if (video.youtube_uploaded_at) {
+            inner += ` <small style="color:var(--text-secondary);">${formatDateTime(video.youtube_uploaded_at)}</small>`;
+        }
+        if (errorText) {
+            inner += `<div style="color:var(--text-secondary);font-size:0.75rem;margin-top:0.25rem;">Warning: ${errorText}</div>`;
+        }
+    } else if (status === 'pending' || status === 'uploading') {
+        inner = `<span style="color:var(--text-secondary);">Uploading to YouTube…</span>`;
+    } else if (status === 'failed') {
+        inner = `<span style="color:var(--danger-color,#ef4444);">YouTube upload failed.</span>`
+            + (errorText ? ` <small style="color:var(--text-secondary);">${errorText}</small>` : '')
+            + ` <button class="btn btn-sm btn-secondary" onclick="uploadVideoToYoutube(${video.id})">Retry</button>`;
+    } else {
+        inner = `<button class="btn btn-sm btn-accent" onclick="uploadVideoToYoutube(${video.id})">Upload to YouTube</button>`;
+    }
+    return `<div style="margin:0.5rem 0; padding:0.6rem 0.75rem; background:var(--surface-color); border:1px solid var(--border-color); border-radius:var(--radius-md); font-size:0.85rem;">
+        <span style="font-weight:600; margin-right:0.5rem;">YouTube</span>${inner}
+    </div>`;
+}
+
+async function uploadVideoToYoutube(videoId) {
+    try {
+        const data = await apiRequest(`/videos/${videoId}/youtube/upload`, { method: 'POST' });
+        showNotification(data.message || 'Video queued for YouTube upload', 'success');
+        loadVideoDetail(videoId);
+    } catch (error) {
+        showNotification(error.message || 'Failed to queue YouTube upload', 'error');
+    }
 }
 
 async function deleteVideoFromDetail(videoId, videoName) {
@@ -5633,6 +5815,13 @@ async function showCreateJobModal() {
     document.getElementById('auto_build_enabled').checked = false;
     document.getElementById('auto-build-fields').classList.add('disabled');
     
+    // Reset YouTube upload
+    const ytEnabled = document.getElementById('youtube_upload_enabled');
+    if (ytEnabled) {
+        ytEnabled.checked = false;
+        document.getElementById('youtube-fields').classList.add('disabled');
+    }
+    
     showModal('create-job-modal');
     
     // Render tag picker
@@ -5815,6 +6004,30 @@ async function duplicateJob(jobId) {
         // Copy snapshot retention
         document.getElementById('retention_days').value = job.retention_days || 0;
         document.getElementById('storage_quota_mb').value = job.storage_quota_mb || 0;
+
+        // Copy YouTube upload settings
+        const ytEnabled = document.getElementById('youtube_upload_enabled');
+        const ytFields = document.getElementById('youtube-fields');
+        document.getElementById('youtube_title_template').value = job.youtube_title_template || '';
+        document.getElementById('youtube_description_template').value = job.youtube_description_template || '';
+        document.getElementById('youtube_tags').value = job.youtube_tags || '';
+        const ytCat = job.youtube_category_id || '22';
+        const ytCatSel = document.getElementById('youtube_category_id');
+        if (ytCatSel && !Array.from(ytCatSel.options).some(o => o.value === ytCat)) {
+            ytCatSel.insertAdjacentHTML('beforeend', `<option value="${escapeAttr(ytCat)}">Category ${escapeAttr(ytCat)}</option>`);
+        }
+        ytCatSel.value = ytCat;
+        document.getElementById('youtube_privacy_status').value = job.youtube_privacy_status || 'unlisted';
+        document.getElementById('youtube_playlist_id').value = job.youtube_playlist_id || '';
+        document.getElementById('youtube_upload_thumbnail').checked = job.youtube_upload_thumbnail !== 0;
+        document.getElementById('youtube_made_for_kids').checked = !!job.youtube_made_for_kids;
+        if (job.youtube_upload_enabled) {
+            ytEnabled.checked = true;
+            ytFields.classList.remove('disabled');
+        } else {
+            ytEnabled.checked = false;
+            ytFields.classList.add('disabled');
+        }
         
         // Pre-select tags from source job
         renderTagPicker('create-job-tags', (job.tags || []).map(t => t.id));
@@ -7024,6 +7237,8 @@ async function loadSettings() {
     loadNtfySettings();
     // Load Sunsethue forecast settings
     loadSunsethueSettings();
+    // Load YouTube upload settings
+    loadYoutubeSettings();
     // Load weather unit system
     loadWeatherUnits();
     // Storage guard + backup/restore
@@ -7480,6 +7695,71 @@ async function testSunsethue() {
     } catch (error) {
         console.error('Sunsethue test failed:', error);
         showNotification('Sunsethue test failed', 'error');
+    }
+}
+
+// YouTube Upload Settings Functions
+let youtubeSnapshot = null;
+
+function getYoutubeCurrentValues() {
+    return {
+        client_id: document.getElementById('youtube-client-id').value.trim(),
+        client_secret: document.getElementById('youtube-client-secret').value.trim(),
+        refresh_token: document.getElementById('youtube-refresh-token').value.trim(),
+    };
+}
+
+function markYoutubeDirty() {
+    const btn = document.getElementById('youtube-save-btn');
+    if (!youtubeSnapshot) {
+        if (btn) btn.disabled = false;
+        return;
+    }
+    const cur = getYoutubeCurrentValues();
+    const dirty = Object.keys(cur).some(k => cur[k] !== youtubeSnapshot[k]);
+    if (btn) btn.disabled = !dirty;
+}
+
+async function loadYoutubeSettings() {
+    try {
+        const data = await apiRequest('/settings/youtube');
+        document.getElementById('youtube-client-id').value = data.client_id || '';
+        document.getElementById('youtube-client-secret').value = data.client_secret || '';
+        document.getElementById('youtube-refresh-token').value = data.refresh_token || '';
+        youtubeSnapshot = getYoutubeCurrentValues();
+        const btn = document.getElementById('youtube-save-btn');
+        if (btn) btn.disabled = true;
+    } catch (error) {
+        console.error('Failed to load YouTube settings:', error);
+    }
+}
+
+async function saveYoutubeSettings() {
+    const values = getYoutubeCurrentValues();
+    try {
+        await apiRequest('/settings/youtube', { method: 'PUT', body: values });
+        youtubeSnapshot = getYoutubeCurrentValues();
+        const btn = document.getElementById('youtube-save-btn');
+        if (btn) btn.disabled = true;
+        showNotification('YouTube settings saved', 'success');
+    } catch (error) {
+        console.error('Failed to save YouTube settings:', error);
+        showNotification('Failed to save YouTube settings', 'error');
+    }
+}
+
+async function testYoutube() {
+    const values = getYoutubeCurrentValues();
+    if (!values.client_id || !values.client_secret || !values.refresh_token) {
+        showNotification('Fill in the client ID, client secret and refresh token first', 'error');
+        return;
+    }
+    try {
+        const data = await apiRequest('/settings/youtube/test', { method: 'POST', body: values });
+        showNotification(data.message, data.success ? 'success' : 'error');
+    } catch (error) {
+        console.error('YouTube test failed:', error);
+        showNotification('YouTube test failed', 'error');
     }
 }
 

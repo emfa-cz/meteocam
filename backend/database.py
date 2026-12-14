@@ -194,6 +194,17 @@ def init_db():
         ensure_column(conn, "jobs", "image_etag", "TEXT")
         ensure_column(conn, "jobs", "image_last_modified", "TEXT")
         ensure_column(conn, "jobs", "image_hash", "TEXT")
+        # Optional YouTube auto-upload per job (global OAuth credentials live in
+        # the settings table; see services/youtube_upload.py).
+        ensure_column(conn, "jobs", "youtube_upload_enabled", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "youtube_title_template", "TEXT")
+        ensure_column(conn, "jobs", "youtube_description_template", "TEXT")
+        ensure_column(conn, "jobs", "youtube_tags", "TEXT DEFAULT ''")
+        ensure_column(conn, "jobs", "youtube_category_id", "TEXT DEFAULT '22'")
+        ensure_column(conn, "jobs", "youtube_privacy_status", "TEXT DEFAULT 'unlisted'")
+        ensure_column(conn, "jobs", "youtube_playlist_id", "TEXT DEFAULT ''")
+        ensure_column(conn, "jobs", "youtube_made_for_kids", "INTEGER DEFAULT 0")
+        ensure_column(conn, "jobs", "youtube_upload_thumbnail", "INTEGER DEFAULT 1")
         
         # Every job needs a slug to publish its latest snapshot at /<slug>.
         # Backfill lazily instead of maintaining a NOT NULL constraint, so
@@ -253,6 +264,13 @@ def init_db():
         ensure_column(conn, "captures", "sunsethue", "TEXT")
         # Encoder actually used for a build (display/debugging)
         ensure_column(conn, "processed_videos", "encoder", "TEXT")
+        # YouTube upload state per built video: status is pending|uploading|
+        # completed|failed; the remaining columns record the result for display
+        # and for retrying a failed upload.
+        ensure_column(conn, "processed_videos", "youtube_upload_status", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_video_id", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_upload_error", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_uploaded_at", "TEXT")
         
         # Create indexes
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_captures_job_id ON captures(job_id)")

@@ -384,6 +384,61 @@ async def test_sunsethue(request: SunsethueTestRequest):
 
 
 # ---------------------------------------------------------------------------
+# YouTube upload (OAuth 2.0 refresh-token credentials)
+# ---------------------------------------------------------------------------
+
+class YouTubeSettings(BaseModel):
+    client_id: str = ''
+    client_secret: str = ''
+    refresh_token: str = ''
+    configured: bool = False
+
+
+@router.get("/youtube", response_model=YouTubeSettings)
+async def get_youtube_settings():
+    """The stored YouTube OAuth credentials (empty when unset)."""
+    from ..services.youtube_upload import get_credentials
+    credentials = get_credentials()
+    return YouTubeSettings(
+        client_id=credentials.get('client_id', ''),
+        client_secret=credentials.get('client_secret', ''),
+        refresh_token=credentials.get('refresh_token', ''),
+        configured=all(credentials.get(k, '').strip() for k in ('client_id', 'client_secret', 'refresh_token')),
+    )
+
+
+@router.put("/youtube", response_model=YouTubeSettings)
+async def update_youtube_settings(settings: YouTubeSettings):
+    """Store the global YouTube OAuth credentials used for auto-uploads."""
+    from ..services.youtube_upload import set_credentials
+    set_credentials(settings.client_id, settings.client_secret, settings.refresh_token)
+    logger.info("YouTube OAuth credentials %s",
+                "updated" if all((settings.client_id, settings.client_secret, settings.refresh_token)) else "partially cleared")
+    return YouTubeSettings(
+        client_id=settings.client_id.strip(),
+        client_secret=settings.client_secret.strip(),
+        refresh_token=settings.refresh_token.strip(),
+        configured=all((settings.client_id.strip(), settings.client_secret.strip(), settings.refresh_token.strip())),
+    )
+
+
+class YouTubeTestRequest(BaseModel):
+    client_id: str = ''
+    client_secret: str = ''
+    refresh_token: str = ''
+
+
+@router.post("/youtube/test", response_model=WebhookTestResponse)
+async def test_youtube(request: YouTubeTestRequest):
+    """Validate YouTube OAuth credentials and report the connected channel."""
+    from ..services.youtube_upload import test_credentials
+    success, message = await asyncio.to_thread(
+        test_credentials, request.client_id, request.client_secret, request.refresh_token
+    )
+    return WebhookTestResponse(success=success, message=message)
+
+
+# ---------------------------------------------------------------------------
 # Weather units (metric / imperial)
 # ---------------------------------------------------------------------------
 

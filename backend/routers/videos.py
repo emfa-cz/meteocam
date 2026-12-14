@@ -895,3 +895,41 @@ async def update_video_tags(video_id: int, request: VideoTagsRequest):
         tags = fetch_tags_for_videos(cursor, [video_id]).get(video_id, [])
         return {"tags": tags}
 
+
+@router.post("/{video_id}/youtube/upload")
+async def youtube_upload_video(video_id: int):
+    """Queue a completed video for YouTube upload (or retry a failed one).
+
+    Auto-upload jobs do this automatically after a build; this endpoint lets
+    the user upload (or retry) a single video from its detail page.
+    """
+    from ..services.youtube_upload import enqueue_upload, is_configured, YouTubeUploadError
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT status, youtube_upload_status FROM processed_videos WHERE id = ?",
+            (video_id,),
+        )
+        row = cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Video not found")
+    if row["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Only completed timelapse videos can be uploaded")
+    if row["youtube_upload_status"] in ("pending", "uploading"):
+        raise HTTPException(status_code=409, detail="This video is already queued for upload")
+
+    if not is_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="YouTube upload is not configured. Add OAuth credentials in Settings > YouTube Upload.",
+        )
+
+    try:
+        enqueue_upload(video_id)
+    except YouTubeUploadError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    logger.info(f"Video {video_id} queued for YouTube upload")
+    return {"status": "pending", "message": "Video queued for YouTube upload"}
+

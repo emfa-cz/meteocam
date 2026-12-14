@@ -285,6 +285,7 @@
                                 </video>
                             </div>
                             <dl class="video-detail-meta" id="video-detail-meta"></dl>
+                            <div id="video-detail-youtube"></div>
                             <div id="video-detail-tags"></div>
                         </div>
                     </div>
@@ -585,6 +586,12 @@
                                         <input type="checkbox" class="webhook-event-cb" value="video_build_failed" onchange="markWebhookDirty()"> Video Build Failed
                                     </label>
                                     <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
+                                        <input type="checkbox" class="webhook-event-cb" value="youtube_upload_completed" onchange="markWebhookDirty()"> Uploaded to YouTube
+                                    </label>
+                                    <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
+                                        <input type="checkbox" class="webhook-event-cb" value="youtube_upload_failed" onchange="markWebhookDirty()"> YouTube Upload Failed
+                                    </label>
+                                    <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
                                         <input type="checkbox" class="webhook-event-cb" value="storage_low" onchange="markWebhookDirty()"> Storage Low
                                     </label>
                                     <label style="display:flex;align-items:center;gap:0.3rem;cursor:pointer;font-size:0.85rem;">
@@ -650,6 +657,39 @@
                             <div class="webhook-actions">
                                 <button class="btn btn-secondary compare-btn" onclick="testSunsethue()">Test Key</button>
                                 <button class="btn btn-accent" id="sunsethue-save-btn" onclick="saveSunsethueSettings()" disabled>Save</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- YouTube Upload Section -->
+                    <div class="settings-section">
+                        <h3>YouTube Upload</h3>
+                        <p class="settings-description">
+                            Upload automatically-built timelapses to YouTube. The YouTube API cannot
+                            upload with a plain API key, so Meteocam uses an OAuth 2.0 client with a
+                            long-lived refresh token. Enable a job's <strong>Upload Auto-Builds to
+                            YouTube</strong> toggle to upload its builds automatically; any completed
+                            video can also be uploaded manually from its detail page. See the README
+                            for the step-by-step setup (enable <em>YouTube Data API v3</em>, configure
+                            the OAuth consent screen, create a Desktop OAuth client, then generate a
+                            refresh token).
+                        </p>
+                        <div class="webhook-settings">
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="youtube-client-id">Client ID</label>
+                                <input type="text" id="youtube-client-id" class="form-control webhook-input" placeholder="…apps.googleusercontent.com" autocomplete="off" oninput="markYoutubeDirty()">
+                            </div>
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="youtube-client-secret">Client Secret</label>
+                                <input type="password" id="youtube-client-secret" class="form-control webhook-input" placeholder="GOCSPX-…" autocomplete="off" oninput="markYoutubeDirty()">
+                            </div>
+                            <div class="webhook-row">
+                                <label class="webhook-label" for="youtube-refresh-token">Refresh Token</label>
+                                <input type="password" id="youtube-refresh-token" class="form-control webhook-input" placeholder="1//…" autocomplete="off" oninput="markYoutubeDirty()">
+                            </div>
+                            <div class="webhook-actions">
+                                <button class="btn btn-secondary compare-btn" onclick="testYoutube()">Test Connection</button>
+                                <button class="btn btn-accent" id="youtube-save-btn" onclick="saveYoutubeSettings()" disabled>Save</button>
                             </div>
                         </div>
                     </div>
@@ -1030,6 +1070,75 @@
                             </div>
                         </div>
                         <div id="create-ab-overlay-container"></div>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <div class="form-section-title">YouTube Upload</div>
+                    <div class="form-group" style="margin-bottom: 1rem;">
+                        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0.5rem;">
+                            <input type="checkbox" id="youtube_upload_enabled" style="cursor: pointer;" onchange="toggleYoutubeFields('create')">
+                            <span><strong>Upload Auto-Builds to YouTube</strong></span>
+                            <small style="color: var(--text-secondary); font-weight: normal; font-size: 0.75rem;">Every completed auto-build is published using the credentials in Settings</small>
+                        </label>
+                    </div>
+                    <div id="youtube-fields" class="toggle-fields disabled" style="margin-bottom: 1rem; margin-left: 1.5rem;">
+                        <div class="form-group" style="margin-bottom: 0.75rem;">
+                            <label>Title</label>
+                            <input type="text" id="youtube_title_template" class="form-control" placeholder="{job_name} - {capture_date}">
+                            <small style="color: var(--text-secondary); display:block; margin-top:0.35rem;">
+                                Variables: {job_name} {capture_date} {capture_date_iso} {date} {time} {frames} {duration} {resolution} {fps} — leave empty for the default.
+                            </small>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0.75rem;">
+                            <label>Description</label>
+                            <textarea id="youtube_description_template" class="form-control" rows="3" placeholder="Timelapse of {job_name} from {capture_date}."></textarea>
+                        </div>
+                        <div class="form-row">
+                            <div class="form-group flex-1">
+                                <label>Visibility</label>
+                                <select id="youtube_privacy_status" class="form-control">
+                                    <option value="unlisted" selected>Unlisted</option>
+                                    <option value="public">Public</option>
+                                    <option value="private">Private</option>
+                                </select>
+                            </div>
+                            <div class="form-group flex-1">
+                                <label>Category</label>
+                                <select id="youtube_category_id" class="form-control">
+                                    <option value="22" selected>People &amp; Blogs</option>
+                                    <option value="28">Science &amp; Technology</option>
+                                    <option value="19">Travel &amp; Events</option>
+                                    <option value="17">Sports</option>
+                                    <option value="15">Pets &amp; Animals</option>
+                                    <option value="27">Education</option>
+                                    <option value="24">Entertainment</option>
+                                    <option value="10">Music</option>
+                                    <option value="2">Autos &amp; Vehicles</option>
+                                    <option value="1">Film &amp; Animation</option>
+                                    <option value="25">News &amp; Politics</option>
+                                    <option value="26">Howto &amp; Style</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0.75rem;">
+                            <label>Tags <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(comma-separated)</small></label>
+                            <input type="text" id="youtube_tags" class="form-control" placeholder="timelapse, weather">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0.75rem;">
+                            <label>Playlist ID <small style="color:var(--text-secondary);font-weight:normal;font-size:0.75rem;">(optional — uploads are added to this playlist)</small></label>
+                            <input type="text" id="youtube_playlist_id" class="form-control" placeholder="PL…">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                                <input type="checkbox" id="youtube_upload_thumbnail" checked style="cursor:pointer;">
+                                <span>Use the timelapse thumbnail as the YouTube thumbnail</span>
+                            </label>
+                            <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer; margin-top:0.5rem;">
+                                <input type="checkbox" id="youtube_made_for_kids" style="cursor:pointer;">
+                                <span>Made for kids</span>
+                            </label>
+                        </div>
                     </div>
                 </div>
 

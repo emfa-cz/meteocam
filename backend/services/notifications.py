@@ -22,6 +22,7 @@ Event catalogue (what users can be notified about):
 * ``auto_build_complete`` / ``auto_build_failed`` — scheduled video builds
 * ``video_build_completed`` / ``video_build_failed`` — manual builds
 * ``retention_cleanup`` — expired snapshots were deleted
+* ``youtube_upload_completed`` / ``youtube_upload_failed`` — auto-uploads
 """
 import logging
 import threading
@@ -44,6 +45,7 @@ NTFY_DEFAULTS = {
 # Events that deserve the user's attention right now get high priority in ntfy
 _HIGH_PRIORITY_EVENTS = {
     'warning', 'stale_capture', 'storage_low', 'auto_build_failed', 'video_build_failed',
+    'youtube_upload_failed',
 }
 
 

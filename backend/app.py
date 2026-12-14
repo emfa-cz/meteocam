@@ -102,6 +102,10 @@ async def lifespan(app: FastAPI):
     # Backfill thumbnails for existing videos
     from .services.video_processor import backfill_thumbnails
     backfill_thumbnails()
+
+    # Resume YouTube uploads that were queued before a restart
+    from .services.youtube_upload import resume_pending_uploads
+    resume_pending_uploads()
     
     scheduler = CaptureScheduler()
     scheduler.start()
