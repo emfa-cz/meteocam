@@ -3,10 +3,20 @@ from backend.services import encoders as enc
 
 
 def test_codec_args_per_encoder():
-    assert enc.codec_args("libx264", "high") == ["-c:v", "libx264", "-crf", "18", "-preset", "medium"]
+    assert enc.codec_args("libx264", "high") == [
+        "-c:v", "libx264", "-profile:v", "high", "-crf", "18", "-preset", "medium",
+    ]
     assert enc.codec_args("h264_nvenc", "medium")[:4] == ["-c:v", "h264_nvenc", "-preset", "p5"]
     assert enc.codec_args("h264_vaapi", "low") == ["-c:v", "h264_vaapi", "-qp", "34"]
     assert enc.codec_args("h264_v4l2m2m", "high") == ["-c:v", "h264_v4l2m2m", "-b:v", "6M"]
+
+
+def test_libx264_maximum_stays_firefox_compatible():
+    """CRF 0 (lossless) makes x264 emit High 4:4:4 Predictive, which Firefox,
+    Safari and phone hardware decoders refuse. 'maximum' must stay High."""
+    args = enc.codec_args("libx264", "maximum")
+    assert "0" not in args
+    assert "-profile:v" in args and args[args.index("-profile:v") + 1] == "high"
 
 
 def test_codec_args_unknown_quality_falls_back_to_medium():

@@ -32,8 +32,15 @@ AUTO_PREFERENCE = ["h264_nvenc", "h264_qsv", "h264_vaapi", "h264_v4l2m2m", "libx
 SOFTWARE_ENCODER = "libx264"
 
 # quality preset -> encoder-specific rate control value
+#
+# libx264 'maximum' deliberately stops at CRF 12 instead of 0. CRF 0 is
+# lossless, and x264 tags *any* lossless stream (even 4:2:0) as H.264
+# "High 4:4:4 Predictive". Firefox (and Safari, plus most hardware decoders
+# on phones/TVs) only implements Constrained Baseline/Main/High, so such a
+# file fails with "No video with supported format and MIME type found" even
+# though Chrome plays it. CRF 12 is visually lossless and stays High profile.
 _QUALITY_VALUES = {
-    "libx264":      {"low": "28", "medium": "23", "high": "18", "maximum": "0"},
+    "libx264":      {"low": "28", "medium": "23", "high": "18", "maximum": "12"},
     "h264_nvenc":   {"low": "35", "medium": "30", "high": "25", "maximum": "19"},
     "h264_qsv":     {"low": "34", "medium": "28", "high": "22", "maximum": "15"},
     "h264_vaapi":   {"low": "34", "medium": "28", "high": "23", "maximum": "18"},
@@ -187,7 +194,9 @@ def codec_args(encoder: str, quality: str) -> List[str]:
     value = _QUALITY_VALUES[encoder].get(quality, _QUALITY_VALUES[encoder]["medium"])
 
     if encoder == "libx264":
-        return ["-c:v", "libx264", "-crf", value, "-preset", "medium"]
+        # Pin the profile so a future rate-control change can never silently
+        # produce a profile Firefox/Safari cannot decode again.
+        return ["-c:v", "libx264", "-profile:v", "high", "-crf", value, "-preset", "medium"]
     if encoder == "h264_nvenc":
         return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", value, "-b:v", "0"]
     if encoder == "h264_qsv":
@@ -196,7 +205,7 @@ def codec_args(encoder: str, quality: str) -> List[str]:
         return ["-c:v", "h264_vaapi", "-qp", value]
     if encoder == "h264_v4l2m2m":
         return ["-c:v", "h264_v4l2m2m", "-b:v", value]
-    return ["-c:v", "libx264", "-crf", value, "-preset", "medium"]
+    return ["-c:v", "libx264", "-profile:v", "high", "-crf", value, "-preset", "medium"]
 
 
 def needs_pixel_format(encoder: str) -> bool:
