@@ -50,6 +50,24 @@ DATABASE_BUSY_TIMEOUT = float(os.getenv("DATABASE_BUSY_TIMEOUT", 30))
 # trips, so it gets a more generous timeout than a plain HTTP snapshot.
 YOUTUBE_RESOLVE_TIMEOUT = int(os.getenv("YOUTUBE_RESOLVE_TIMEOUT", 60))
 
+# YouTube answers anonymous requests from server IPs with "Sign in to confirm
+# you're not a bot". Meteocam hands yt-dlp a Netscape-format cookies.txt
+# exported from a signed-in browser; by default it lives with the rest of the
+# persistent data. The Settings page (YouTube Cookies) writes the same file.
+YOUTUBE_COOKIES_FILE = os.getenv(
+    "YOUTUBE_COOKIES_FILE", str(DATA_DIR / "youtube-cookies.txt")
+).strip()
+
+# Alternative for installations that run the app outside a container: read
+# cookies straight from a local browser profile, e.g. "firefox" or
+# "chrome:Default". Takes precedence over YOUTUBE_COOKIES_FILE when set.
+YOUTUBE_COOKIES_FROM_BROWSER = os.getenv("YOUTUBE_COOKIES_FROM_BROWSER", "").strip()
+
+# Extra yt-dlp extractor arguments, e.g.
+# "youtube:player_client=default,mweb". Useful when a specific YouTube client
+# works better from the host's IP; empty by default.
+YOUTUBE_EXTRACTOR_ARGS = os.getenv("YOUTUBE_EXTRACTOR_ARGS", "").strip()
+
 # Video build watchdog: if a video-build ffmpeg process produces no stderr
 # output at all for this many seconds, it's considered hung (e.g. deadlocked
 # on a corrupted frame) and is killed so it can't block a background-task

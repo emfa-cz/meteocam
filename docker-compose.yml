@@ -14,6 +14,8 @@ services:
       # - VIDEO_BUILD_STALL_TIMEOUT=120 # Kill a video build if ffmpeg produces no output for this many seconds (hung/stalled process)
       # - CAPTURE_MAX_WORKERS=8 # How many cameras may capture at the same time (>= number of jobs)
       # - DATABASE_BUSY_TIMEOUT=30 # Seconds to wait for SQLite's write lock before a capture write fails
+      # - YOUTUBE_COOKIES_FILE=/app/data/youtube-cookies.txt # cookies.txt for YouTube's bot check (default shown; the Settings page writes this file)
+      # - YOUTUBE_EXTRACTOR_ARGS=youtube:player_client=default,mweb # Optional yt-dlp client override for YouTube sources
     ports:
       - "8080:8080"
     volumes:

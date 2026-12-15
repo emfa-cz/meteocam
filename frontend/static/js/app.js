@@ -7239,6 +7239,8 @@ async function loadSettings() {
     loadSunsethueSettings();
     // Load YouTube upload settings
     loadYoutubeSettings();
+    // Load YouTube live-stream cookie status
+    loadYoutubeCookies();
     // Load weather unit system
     loadWeatherUnits();
     // Storage guard + backup/restore
@@ -7761,6 +7763,70 @@ async function testYoutube() {
         console.error('YouTube test failed:', error);
         showNotification('YouTube test failed', 'error');
     }
+}
+
+// YouTube live-stream cookies ("Sign in to confirm you're not a bot")
+function setYoutubeCookieStatus(data) {
+    const pathEl = document.getElementById('youtube-cookies-path');
+    if (pathEl && data.path) pathEl.textContent = data.path;
+
+    const statusEl = document.getElementById('youtube-cookies-status');
+    if (!statusEl) return;
+    if (!data.configured) {
+        statusEl.textContent = 'No cookies stored — live streams are resolved anonymously.';
+        return;
+    }
+    const parts = [`${data.youtube_cookie_count} YouTube/Google cookie${data.youtube_cookie_count === 1 ? '' : 's'}`];
+    if (!data.login_cookie_count) {
+        parts.push('no login session found — export cookies while signed in');
+    }
+    if (data.updated_at) {
+        const when = new Date(data.updated_at);
+        if (!isNaN(when)) parts.push(`uploaded ${when.toLocaleString()}`);
+    }
+    statusEl.textContent = parts.join(' · ');
+}
+
+async function loadYoutubeCookies() {
+    try {
+        setYoutubeCookieStatus(await apiRequest('/settings/youtube-cookies'));
+    } catch (error) {
+        console.error('Failed to load YouTube cookie status:', error);
+    }
+}
+
+async function saveYoutubeCookies() {
+    const input = document.getElementById('youtube-cookies');
+    const cookies = (input?.value || '').trim();
+    if (!cookies) {
+        showNotification('Paste the contents of a cookies.txt file first', 'error');
+        return;
+    }
+    try {
+        const data = await apiRequest('/settings/youtube-cookies', { method: 'PUT', body: { cookies } });
+        if (input) input.value = '';
+        setYoutubeCookieStatus(data);
+        showNotification(data.message || 'Cookies saved', data.login_cookie_count ? 'success' : 'warning');
+    } catch (error) {
+        console.error('Failed to save YouTube cookies:', error);
+        showNotification(error.message || 'Failed to save YouTube cookies', 'error');
+    }
+}
+
+function removeYoutubeCookies() {
+    confirmAction(
+        'Remove the stored YouTube cookies? Live-stream captures will go back to anonymous resolution.',
+        async () => {
+            try {
+                const data = await apiRequest('/settings/youtube-cookies', { method: 'DELETE' });
+                setYoutubeCookieStatus(data);
+                showNotification('YouTube cookies removed', 'success');
+            } catch (error) {
+                console.error('Failed to remove YouTube cookies:', error);
+                showNotification(error.message || 'Failed to remove YouTube cookies', 'error');
+            }
+        }
+    );
 }
 
 // =============================================================================

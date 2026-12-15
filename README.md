@@ -46,6 +46,7 @@ Typical uses:
 - [Text Overlay and Template Variables](#text-overlay-and-template-variables)
 - [Uploading to YouTube](#uploading-to-youtube)
 - [Live Cameras and Snapshot URLs](#live-cameras-and-snapshot-urls)
+  - [YouTube bot check](#youtube-bot-check)
 - [Importing and Exporting](#importing-and-exporting)
 - [Webhooks and ntfy](#webhooks-and-ntfy)
 - [Security and Privacy](#security-and-privacy)
@@ -277,6 +278,9 @@ services:
 | `LOG_LEVEL` | `INFO` | Logging verbosity: `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
 | `FFMPEG_TIMEOUT` | `10` | Timeout in seconds for a single ffmpeg frame capture. |
 | `YOUTUBE_RESOLVE_TIMEOUT` | `60` | Timeout in seconds for `yt-dlp` to resolve a YouTube live page into a playable stream URL (YouTube sources only). |
+| `YOUTUBE_COOKIES_FILE` | `/app/data/youtube-cookies.txt` | Netscape-format `cookies.txt` used by `yt-dlp` to pass YouTube's "Sign in to confirm you're not a bot" check (YouTube sources only). The Settings page writes the same file. |
+| `YOUTUBE_COOKIES_FROM_BROWSER` | *(empty)* | Read cookies straight from a local browser profile instead, e.g. `firefox` or `chrome:Default` (useful outside Docker; takes precedence over `YOUTUBE_COOKIES_FILE`). |
+| `YOUTUBE_EXTRACTOR_ARGS` | *(empty)* | Extra `yt-dlp` extractor arguments, e.g. `youtube:player_client=default,mweb`. Leave empty unless a specific YouTube client is needed from your IP. |
 | `VIDEO_BUILD_STALL_TIMEOUT` | `120` | Kill a video build if ffmpeg produces no output for this many seconds (detects a hung build, not total build duration). |
 | `CAPTURE_MAX_WORKERS` | `8` | How many captures may run at once. Keep it at least as high as your camera count so a slow source can't starve the others. |
 | `DATABASE_BUSY_TIMEOUT` | `30` | Seconds a database write may wait for SQLite's write lock before failing. Raise it if captures fail with "database is locked" while builds run. |
@@ -436,10 +440,11 @@ CDNs. **Test URL** in the job editor verifies the stream and previews a frame.
 Requirements and limits:
 
 - The stream must be **public or unlisted** and currently live (or a normal
-  public video). Private, members-only and age-restricted streams need
-  YouTube cookies, which Meteocam does not configure.
+  public video). Private, members-only and age-restricted streams need a
+  signed-in YouTube session — see [YouTube bot check](#youtube-bot-check)
+  below.
 - The container needs outbound **HTTPS access to YouTube**; no API key or
-  account is required.
+  account is required for public streams.
 - Resolution takes a few seconds, so avoid very short capture intervals (a few
   seconds) unless the job can comfortably run captures back to back.
 - `YOUTUBE_RESOLVE_TIMEOUT` (default `60` seconds) bounds the resolution step;
@@ -447,6 +452,35 @@ Requirements and limits:
 - `yt-dlp` ships pinned in the image. YouTube changes its site regularly; if a
   stream stops resolving, rebuild with a newer `yt-dlp` release
   (`docker compose up -d --build` after bumping `requirements.in`).
+
+#### YouTube bot check
+
+YouTube increasingly answers requests from servers (and VPNs/datacenter IPs)
+with **“Sign in to confirm you're not a bot”**. Captures then fail with a
+YouTube error even though the URL is correct and the stream is public. That
+check can only be answered with cookies from a signed-in browser:
+
+1. In a desktop browser, sign in to **youtube.com** (use an account you don't
+   mind the container using; a throwaway Google account works).
+2. Export the site's cookies in **Netscape `cookies.txt` format** — for
+   example with the *Get cookies.txt LOCALLY* extension — while on youtube.com.
+3. In Meteocam open **Settings → YouTube Live Streams**, paste the whole file
+   (including the `# Netscape HTTP Cookie File` header) and click **Save
+   Cookies**. The status line shows how many YouTube/Google cookies were
+   stored and whether a login session was found.
+
+The file is stored at `/app/data/youtube-cookies.txt` (inside the persistent
+`data` volume) with mode `0600`. Instead of using the Settings page you can
+mount your own file and point `YOUTUBE_COOKIES_FILE` at it.
+
+Cookies are **not permanent**: Google expires the session after some weeks (or
+when you sign out everywhere). When captures start failing again, sign in to
+YouTube once more and upload a fresh export. Each capture resolution hands
+`yt-dlp` a private temporary copy of the file, so overlapping captures cannot
+corrupt it; cookies that `yt-dlp` refreshed during the run are written back
+automatically (unless you saved a new export in the meantime), which keeps the
+session rotating instead of freezing. The cookies are never sent anywhere
+except to YouTube.
 
 ### Local Cameras
 
@@ -1010,6 +1044,9 @@ you explicitly configure webhooks.
 - When YouTube upload is configured, Meteocam contacts Google/YouTube only to
   refresh its OAuth token and upload finished videos; nothing is sent unless
   you enable it (globally in Settings and per job).
+- YouTube live-stream cookies are stored in `/app/data/youtube-cookies.txt`
+  (mode `0600`), are only handed to `yt-dlp` for YouTube resolution, and are
+  never included in API responses, backups or logs.
 
 ---
 
@@ -1306,7 +1343,10 @@ URL-encoded.
 
 **A YouTube live stream fails to resolve**
 
-Run **Test URL** first — it reports the `yt-dlp` error. Check that the stream is
+Run **Test URL** first — it reports the `yt-dlp` error. An error containing
+*“Sign in to confirm you're not a bot”* means YouTube wants a signed-in session:
+upload a fresh `cookies.txt` in **Settings → YouTube Live Streams** (see
+[YouTube bot check](#youtube-bot-check)). Otherwise check that the stream is
 live, public or unlisted, and that the container can reach YouTube over HTTPS.
 If YouTube recently changed something, update `yt-dlp` (it is pinned in
 `requirements.in`) and rebuild the image. Resolution timing can be raised with

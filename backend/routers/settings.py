@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
-from typing import List
+from typing import List, Optional
 from urllib.parse import urlparse
 import logging
 
@@ -436,6 +436,53 @@ async def test_youtube(request: YouTubeTestRequest):
         test_credentials, request.client_id, request.client_secret, request.refresh_token
     )
     return WebhookTestResponse(success=success, message=message)
+
+
+# ---------------------------------------------------------------------------
+# YouTube live-stream cookies (the "Sign in to confirm you're not a bot" fix)
+# ---------------------------------------------------------------------------
+
+class YouTubeCookieSettings(BaseModel):
+    configured: bool = False
+    cookie_count: int = 0
+    youtube_cookie_count: int = 0
+    login_cookie_count: int = 0
+    updated_at: Optional[str] = None
+    path: str = ''
+    message: str = ''
+
+
+class YouTubeCookieUpload(BaseModel):
+    cookies: str = ''
+
+
+@router.get("/youtube-cookies", response_model=YouTubeCookieSettings)
+async def get_youtube_cookies():
+    """Cookie status for YouTube live-stream resolution (contents are never returned)."""
+    from ..services import youtube
+    return YouTubeCookieSettings(**await asyncio.to_thread(youtube.cookie_status))
+
+
+@router.put("/youtube-cookies", response_model=YouTubeCookieSettings)
+async def update_youtube_cookies(settings: YouTubeCookieUpload):
+    """Store a Netscape cookies.txt used by yt-dlp to pass YouTube's bot check."""
+    from ..services import youtube
+    try:
+        status = await asyncio.to_thread(youtube.save_cookies, settings.cookies)
+    except youtube.YouTubeCookieError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return YouTubeCookieSettings(**status)
+
+
+@router.delete("/youtube-cookies", response_model=YouTubeCookieSettings)
+async def delete_youtube_cookies():
+    """Remove the stored cookies file; anonymous resolution resumes."""
+    from ..services import youtube
+    try:
+        await asyncio.to_thread(youtube.clear_cookies)
+    except youtube.YouTubeCookieError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return YouTubeCookieSettings(**await asyncio.to_thread(youtube.cookie_status))
 
 
 # ---------------------------------------------------------------------------

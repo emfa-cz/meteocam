@@ -694,6 +694,35 @@
                         </div>
                     </div>
 
+                    <!-- YouTube Live-Stream Cookies Section -->
+                    <div class="settings-section">
+                        <h3>YouTube Live Streams</h3>
+                        <p class="settings-description">
+                            YouTube increasingly answers servers with
+                            <em>Sign in to confirm you're not a bot</em>, which stops live-stream
+                            captures after a while. Export the cookies of a signed-in browser in
+                            Netscape <code>cookies.txt</code> format (for example with the
+                            <em>Get cookies.txt LOCALLY</em> extension while on youtube.com) and
+                            paste them here. Cookies expire after some weeks — when captures start
+                            failing again, sign in to YouTube once more and upload fresh ones.
+                            They are stored in <code id="youtube-cookies-path">…</code>.
+                        </p>
+                        <div class="webhook-settings">
+                            <div class="webhook-row" style="align-items: flex-start;">
+                                <label class="webhook-label" for="youtube-cookies">cookies.txt</label>
+                                <textarea id="youtube-cookies" class="form-control webhook-input" rows="4" placeholder="# Netscape HTTP Cookie File…" autocomplete="off" spellcheck="false"></textarea>
+                            </div>
+                            <div class="webhook-row">
+                                <label class="webhook-label">Status</label>
+                                <span id="youtube-cookies-status" style="color: var(--text-secondary); font-size: 0.9rem;">No cookies stored</span>
+                            </div>
+                            <div class="webhook-actions">
+                                <button class="btn btn-secondary compare-btn" onclick="removeYoutubeCookies()">Remove</button>
+                                <button class="btn btn-accent" id="youtube-cookies-save-btn" onclick="saveYoutubeCookies()">Save Cookies</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Storage Guard Section -->
                     <div class="settings-section">
                         <h3>Storage Guard</h3>

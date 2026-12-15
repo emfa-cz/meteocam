@@ -5,6 +5,8 @@ needs live OAuth credentials and a network call to Google, which the E2E suite
 must not depend on. Instead it verifies the deterministic, offline parts:
 
 * the global OAuth credentials round-trip through the settings API,
+* live-stream cookie uploads are validated, stored and cleared (values are
+  never echoed back),
 * per-job YouTube fields persist through the jobs API,
 * queueing a manual upload without configured credentials is rejected, and
 * the upload state columns are exposed on the video resource.
@@ -34,6 +36,29 @@ def run(ctx):
     status, body = client.get("/api/settings/youtube", expect=200)
     assert body.get("client_id") == credentials["client_id"], f"client id not persisted: {body}"
     assert body.get("refresh_token") == credentials["refresh_token"], "refresh token not persisted"
+
+    # Live-stream cookies ("Sign in to confirm you're not a bot"): the API
+    # validates Netscape format, never returns cookie values, and can clear.
+    status, body = client.get("/api/settings/youtube-cookies", expect=200)
+    assert body.get("configured") is False, f"expected no stored cookies: {body}"
+
+    client.put("/api/settings/youtube-cookies", json_body={"cookies": "not a cookie file"}, expect=400)
+
+    cookie_text = (
+        "# Netscape HTTP Cookie File\n"
+        ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\te2e-sid-value\n"
+        "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1999999999\t__Secure-3PSID\te2e-psid-value\n"
+        ".google.com\tTRUE\t/\tTRUE\t1999999999\tNID\te2e-nid-value\n"
+    )
+    status, body = client.put("/api/settings/youtube-cookies",
+                              json_body={"cookies": cookie_text}, expect=200)
+    assert body.get("configured") is True, f"cookies not stored: {body}"
+    assert body.get("cookie_count") == 3, f"cookie count mismatch: {body}"
+    assert body.get("login_cookie_count") == 2, f"login cookie count mismatch: {body}"
+    assert "e2e-sid-value" not in str(body), "cookie values must never be returned"
+
+    status, body = client.delete("/api/settings/youtube-cookies", expect=200)
+    assert body.get("configured") is False, f"cookies not cleared: {body}"
 
     # Per-job YouTube fields persist.
     status, job = client.patch(f"/api/jobs/{job_id}", json_body={
