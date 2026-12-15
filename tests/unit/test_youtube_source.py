@@ -256,6 +256,129 @@ class TestYouTubeCookies:
         assert seen["cmd"][seen["cmd"].index("--cookies-from-browser") + 1] == "firefox"
 
 
+class TestYouTubeFormatFallbacks:
+    """A signed-in session can hide live formats, so resolution has fallbacks."""
+
+    NO_FORMATS = (
+        b"ERROR: [youtube] abc123: No video formats found!; please report this "
+        b"issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the "
+        b"appropriate issue template.\n"
+    )
+    URL = b"https://cdn.example/live.m3u8\n"
+
+    @pytest.fixture
+    def cookie_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "youtube-cookies.txt"
+        path.write_text(
+            ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tabc123\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(config, "YOUTUBE_COOKIES_FILE", str(path))
+        return path
+
+    @staticmethod
+    def _sequence(*results):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return results[min(len(calls) - 1, len(results) - 1)]
+
+        return fake_run, calls
+
+    def test_no_formats_with_cookies_retries_with_web_embedded(self, cookie_file, monkeypatch):
+        fake_run, calls = self._sequence(
+            _Completed(returncode=1, stderr=self.NO_FORMATS),
+            _Completed(stdout=self.URL),
+        )
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+
+        assert youtube.resolve_youtube_stream_url(BASE["url"]) == "https://cdn.example/live.m3u8"
+        assert len(calls) == 2
+        assert "--cookies" in calls[0]
+        assert calls[0].count("--extractor-args") == 0
+        assert calls[1][calls[1].index("--extractor-args") + 1] == \
+            youtube.COOKIE_LIVE_EXTRACTOR_ARGS
+        assert "--cookies" in calls[1]
+
+    def test_no_formats_twice_falls_back_to_anonymous(self, cookie_file, monkeypatch):
+        fake_run, calls = self._sequence(
+            _Completed(returncode=1, stderr=self.NO_FORMATS),
+            _Completed(returncode=1, stderr=self.NO_FORMATS),
+            _Completed(stdout=self.URL),
+        )
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+
+        assert youtube.resolve_youtube_stream_url(BASE["url"]) == "https://cdn.example/live.m3u8"
+        assert len(calls) == 3
+        assert "--cookies" not in calls[2]
+        assert "--extractor-args" not in calls[2]
+
+    def test_no_formats_everywhere_is_reported_as_actionable_error(self, cookie_file, monkeypatch):
+        fake_run, calls = self._sequence(_Completed(returncode=1, stderr=self.NO_FORMATS))
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+
+        with pytest.raises(youtube.YouTubeResolveError) as excinfo:
+            youtube.resolve_youtube_stream_url(BASE["url"])
+
+        message = str(excinfo.value)
+        assert "no playable formats" in message
+        assert "cookies.txt" in message
+        assert "No video formats found" not in message
+        assert len(calls) == 3
+
+    def test_no_formats_without_cookies_does_not_retry(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "YOUTUBE_COOKIES_FILE", str(tmp_path / "missing.txt"))
+        fake_run, calls = self._sequence(_Completed(returncode=1, stderr=self.NO_FORMATS))
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+
+        with pytest.raises(youtube.YouTubeResolveError, match="no playable formats"):
+            youtube.resolve_youtube_stream_url(BASE["url"])
+        assert len(calls) == 1
+
+    def test_non_format_errors_are_not_retried(self, cookie_file, monkeypatch):
+        fake_run, calls = self._sequence(
+            _Completed(returncode=1, stderr=b"ERROR: [youtube] abc: Video unavailable\n"),
+        )
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+
+        with pytest.raises(youtube.YouTubeResolveError, match="Video unavailable"):
+            youtube.resolve_youtube_stream_url(BASE["url"])
+        assert len(calls) == 1
+
+    def test_anonymous_fallback_drops_browser_cookie_source(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "YOUTUBE_COOKIES_FILE", str(tmp_path / "missing.txt"))
+        monkeypatch.setattr(config, "YOUTUBE_COOKIES_FROM_BROWSER", "firefox")
+        fake_run, calls = self._sequence(
+            _Completed(returncode=1, stderr=self.NO_FORMATS),
+            _Completed(returncode=1, stderr=self.NO_FORMATS),
+            _Completed(stdout=self.URL),
+        )
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+
+        assert youtube.resolve_youtube_stream_url(BASE["url"]) == "https://cdn.example/live.m3u8"
+        assert len(calls) == 3
+        assert "--cookies-from-browser" in calls[0]
+        assert "--cookies-from-browser" in calls[1]
+        assert "--cookies-from-browser" not in calls[2]
+
+    def test_refreshed_cookies_survive_a_fallback(self, cookie_file, monkeypatch):
+        refreshed = (
+            ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\trotated\n"
+        )
+
+        def fake_run(cmd, **kwargs):
+            if "--cookies" in cmd:
+                Path(cmd[cmd.index("--cookies") + 1]).write_text(refreshed, encoding="utf-8")
+                return _Completed(returncode=1, stderr=self.NO_FORMATS)
+            return _Completed(stdout=self.URL)
+
+        monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+        youtube.resolve_youtube_stream_url(BASE["url"])
+
+        assert cookie_file.read_text(encoding="utf-8") == refreshed
+
+
 class TestYouTubeCapture:
     def test_captures_resolved_url_through_http_path(self, monkeypatch):
         seen = {}

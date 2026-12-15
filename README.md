@@ -447,11 +447,14 @@ Requirements and limits:
   account is required for public streams.
 - Resolution takes a few seconds, so avoid very short capture intervals (a few
   seconds) unless the job can comfortably run captures back to back.
-- `YOUTUBE_RESOLVE_TIMEOUT` (default `60` seconds) bounds the resolution step;
-  a normal capture timeout still applies to the ffmpeg frame grab.
+- `YOUTUBE_RESOLVE_TIMEOUT` (default `60` seconds) bounds each `yt-dlp`
+  attempt (only a “no formats” failure is retried); a normal capture timeout
+  still applies to the ffmpeg frame grab.
 - `yt-dlp` ships pinned in the image. YouTube changes its site regularly; if a
   stream stops resolving, rebuild with a newer `yt-dlp` release
   (`docker compose up -d --build` after bumping `requirements.in`).
+- Signed-in cookies can hide live formats — see
+  [live formats and cookies](#live-formats-and-cookies).
 
 #### YouTube bot check
 
@@ -481,6 +484,18 @@ corrupt it; cookies that `yt-dlp` refreshed during the run are written back
 automatically (unless you saved a new export in the meantime), which keeps the
 session rotating instead of freezing. The cookies are never sent anywhere
 except to YouTube.
+
+#### Live formats and cookies
+
+On live streams the cookie-capable YouTube clients sometimes stop returning the
+HLS manifests ffmpeg needs, and `yt-dlp` fails with **“No video formats
+found”** even though the stream is live. Meteocam therefore resolves in three
+steps: the configured attempt (with cookies), then the `web_embedded` player
+client, which accepts cookies and still exposes manifests, and finally the same
+page without cookies. Only this “no formats” error triggers the retries; an
+offline, private or deleted stream is reported immediately. If all three fail,
+the job error suggests uploading a fresh `cookies.txt` or removing the stored
+cookies.
 
 ### Local Cameras
 
@@ -1346,11 +1361,14 @@ URL-encoded.
 Run **Test URL** first — it reports the `yt-dlp` error. An error containing
 *“Sign in to confirm you're not a bot”* means YouTube wants a signed-in session:
 upload a fresh `cookies.txt` in **Settings → YouTube Live Streams** (see
-[YouTube bot check](#youtube-bot-check)). Otherwise check that the stream is
-live, public or unlisted, and that the container can reach YouTube over HTTPS.
-If YouTube recently changed something, update `yt-dlp` (it is pinned in
-`requirements.in`) and rebuild the image. Resolution timing can be raised with
-`YOUTUBE_RESOLVE_TIMEOUT`.
+[YouTube bot check](#youtube-bot-check)). An error containing *“no playable
+formats”* means no client returned a live manifest: check that the stream is
+still live, and try a fresh `cookies.txt` or clear the stored cookies (see
+[live formats and cookies](#live-formats-and-cookies)). Otherwise check that
+the stream is live, public or unlisted, and that the container can reach
+YouTube over HTTPS. If YouTube recently changed something, update `yt-dlp` (it
+is pinned in `requirements.in`) and rebuild the image. Resolution timing can be
+raised with `YOUTUBE_RESOLVE_TIMEOUT`.
 
 **Video builds are slow or get killed**
 

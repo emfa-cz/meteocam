@@ -16,6 +16,13 @@ of that file: yt-dlp rewrites the cookie jar after a run and captures may
 overlap, so sharing one file would let two runs corrupt it. When yt-dlp
 refreshed the cookies, the copy is written back (unless the user uploaded a
 new file in the meantime) so the session keeps rotating instead of freezing.
+
+A signed-in session has a side effect on live streams: the cookie-capable
+player clients no longer expose the HLS manifests ffmpeg needs and yt-dlp
+fails with "No video formats found" even though the stream is live. So a
+resolution that finds no formats is retried with a cookie-compatible client
+that still returns manifests (``web_embedded``) and, as a last resort, without
+cookies at all. Public streams need no session; only the bot check does.
 """
 import hashlib
 import logging
@@ -84,6 +91,31 @@ def _is_sign_in_error(message: str) -> bool:
         "login required",
         "accounts.google.com",
     ))
+
+
+# Live streams are only exposed by some YouTube player clients. yt-dlp reports
+# this as a format-selection failure rather than as a network error.
+_NO_FORMATS_MARKERS = (
+    "no video formats found",
+    "no formats available",
+    "requested format is not available",
+)
+
+# Attached cookies make yt-dlp's default clients drop live-stream manifests,
+# while ``web_embedded`` accepts cookies and keeps returning HLS formats.
+COOKIE_LIVE_EXTRACTOR_ARGS = "youtube:player_client=web_embedded"
+
+_NO_FORMATS_HELP = (
+    "YouTube returned no playable formats (the stream may have ended, or the "
+    "signed-in cookies hide live formats). Try a fresh cookies.txt or remove "
+    "the cookies in Settings -> YouTube Cookies."
+)
+
+
+def _is_no_formats_error(message: str) -> bool:
+    """Did yt-dlp find the page but no usable video format?"""
+    text = message.lower()
+    return any(marker in text for marker in _NO_FORMATS_MARKERS)
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +354,8 @@ def _cookie_file_argument():
                 pass
 
 
-def _build_command(url: str, cookie_file: str | None) -> list[str]:
+def _build_command(url: str, cookie_file: str | None,
+                   extractor_args: str = "", use_cookies: bool = True) -> list[str]:
     cmd = [
         sys.executable, '-m', 'yt_dlp',
         '--ignore-config',
@@ -331,16 +364,46 @@ def _build_command(url: str, cookie_file: str | None) -> list[str]:
         '--no-progress',
         '--skip-download',
     ]
-    if cookie_file:
-        cmd.extend(['--cookies', cookie_file])
-    elif config.YOUTUBE_COOKIES_FROM_BROWSER:
-        cmd.extend(['--cookies-from-browser', config.YOUTUBE_COOKIES_FROM_BROWSER])
-    if config.YOUTUBE_EXTRACTOR_ARGS:
-        cmd.extend(['--extractor-args', config.YOUTUBE_EXTRACTOR_ARGS])
+    if use_cookies:
+        if cookie_file:
+            cmd.extend(['--cookies', cookie_file])
+        elif config.YOUTUBE_COOKIES_FROM_BROWSER:
+            cmd.extend(['--cookies-from-browser', config.YOUTUBE_COOKIES_FROM_BROWSER])
+    if extractor_args:
+        cmd.extend(['--extractor-args', extractor_args])
     # The ``bv*/b`` selector prefers a video-only format (best resolution) and
     # falls back to a combined stream; ``-g`` prints the resolved URL.
     cmd.extend(['-f', 'bv*[protocol^=m3u8]/b[protocol^=m3u8]/bv*/b', '-g', url])
     return cmd
+
+
+def _resolution_attempts(cookie_file: str | None) -> list[dict]:
+    """yt-dlp variants to try, most preferred first.
+
+    The first attempt is exactly what the environment asks for. The fallbacks
+    exist because a signed-in session changes which formats YouTube exposes:
+    with cookies attached the default clients report no live-stream formats,
+    so the same public stream that resolves anonymously fails with "No video
+    formats found". ``web_embedded`` supports cookies and still returns HLS;
+    dropping the cookies is the final safety net.
+    """
+    attempts = [{
+        'label': 'default',
+        'extractor_args': config.YOUTUBE_EXTRACTOR_ARGS,
+        'use_cookies': True,
+    }]
+    if cookie_file or config.YOUTUBE_COOKIES_FROM_BROWSER:
+        attempts.append({
+            'label': 'web_embedded',
+            'extractor_args': COOKIE_LIVE_EXTRACTOR_ARGS,
+            'use_cookies': True,
+        })
+        attempts.append({
+            'label': 'anonymous',
+            'extractor_args': '',
+            'use_cookies': False,
+        })
+    return attempts
 
 
 def _sign_in_help() -> str:
@@ -364,6 +427,83 @@ def _sign_in_help() -> str:
             "YOUTUBE_COOKIES_FILE.")
 
 
+def _run_yt_dlp(cmd: list[str]) -> subprocess.CompletedProcess:
+    """Run one yt-dlp resolution; raises when the runner itself fails."""
+    try:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=config.YOUTUBE_RESOLVE_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise YouTubeResolveError("timed out resolving the YouTube stream")
+    except FileNotFoundError:
+        logger.error("yt-dlp is not available")
+        raise YouTubeResolveError("yt-dlp is not installed in this container")
+
+
+def _stream_urls(stdout: bytes | None) -> list[str]:
+    return [
+        line.strip() for line in
+        (stdout or b'').decode('utf-8', errors='replace').splitlines()
+        if line.strip().startswith(('http://', 'https://'))
+    ]
+
+
+def _resolve_with_fallback(url: str, cookie_file: str | None) -> str:
+    """Try each attempt in turn; only format failures fall through.
+
+    A stream that is offline, private or age-restricted fails on the first
+    attempt with a different error and is reported immediately. Only the
+    "found the page but no formats" case is worth retrying with another
+    player client or without cookies.
+    """
+    last_message = "yt-dlp could not resolve the YouTube stream"
+    for attempt in _resolution_attempts(cookie_file):
+        cmd = _build_command(
+            url,
+            cookie_file,
+            extractor_args=attempt['extractor_args'],
+            use_cookies=attempt['use_cookies'],
+        )
+        try:
+            result = _run_yt_dlp(cmd)
+        except YouTubeResolveError as e:
+            logger.error("YouTube stream resolution failed (%s): %s", attempt['label'], e)
+            raise
+
+        if result.returncode == 0:
+            urls = _stream_urls(result.stdout)
+            if urls:
+                if attempt['label'] != 'default':
+                    logger.info("YouTube stream resolved with the %s fallback: %s",
+                                attempt['label'], url)
+                return urls[0]
+            last_message = "yt-dlp returned no playable stream URL"
+            logger.warning("yt-dlp returned no URL (%s attempt): %s",
+                           attempt['label'], url)
+            continue
+
+        message = _extract_error(result.stderr)
+        if _is_sign_in_error(message):
+            logger.warning("YouTube asked for a signed-in session: %s", url)
+            raise YouTubeResolveError(_sign_in_help())
+        if not _is_no_formats_error(message):
+            logger.error("YouTube stream resolution failed (%s): %s",
+                         attempt['label'], message)
+            raise YouTubeResolveError(message)
+
+        logger.warning("yt-dlp found no formats with the %s client: %s",
+                       attempt['label'], url)
+        last_message = message
+
+    if _is_no_formats_error(last_message):
+        last_message = _NO_FORMATS_HELP
+    logger.error("YouTube stream resolution failed: %s", last_message)
+    raise YouTubeResolveError(last_message)
+
+
 def resolve_youtube_stream_url(url: str) -> str:
     """Return a direct, currently-playable media URL for a YouTube page."""
     if not is_youtube_url(url):
@@ -371,41 +511,10 @@ def resolve_youtube_stream_url(url: str) -> str:
 
     try:
         with _cookie_file_argument() as cookie_file:
-            cmd = _build_command(url, cookie_file)
-            try:
-                result = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    timeout=config.YOUTUBE_RESOLVE_TIMEOUT,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                logger.error("YouTube stream resolution timed out: %s", url)
-                raise YouTubeResolveError("timed out resolving the YouTube stream")
-            except FileNotFoundError:
-                logger.error("yt-dlp is not available")
-                raise YouTubeResolveError("yt-dlp is not installed in this container")
+            return _resolve_with_fallback(url, cookie_file)
     except YouTubeResolveError:
         raise
     except Exception as e:
         msg = scrub_credentials_from_text(str(e), url)
         logger.error("YouTube stream resolution failed: %s", msg)
         raise YouTubeResolveError(msg[:200])
-
-    if result.returncode != 0:
-        message = _extract_error(result.stderr)
-        if _is_sign_in_error(message):
-            message = _sign_in_help()
-            logger.warning("YouTube asked for a signed-in session: %s", url)
-        else:
-            logger.error("YouTube stream resolution failed: %s", message)
-        raise YouTubeResolveError(message)
-
-    lines = [
-        line.strip() for line in
-        (result.stdout or b'').decode('utf-8', errors='replace').splitlines()
-        if line.strip().startswith(('http://', 'https://'))
-    ]
-    if not lines:
-        raise YouTubeResolveError("yt-dlp returned no playable stream URL")
-    return lines[0]
