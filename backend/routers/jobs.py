@@ -1009,6 +1009,11 @@ async def purge_job_retention(job_id: int):
         raise HTTPException(status_code=400, detail="Snapshot retention is not enabled for this job")
 
     result = purge_expired_captures(job)
+    if result.get('skipped'):
+        raise HTTPException(
+            status_code=409,
+            detail="A video build for this job is in progress; try again once it finishes",
+        )
     if result['deleted']:
         send_event('retention_cleanup', job['name'], job_id)
         add_event(

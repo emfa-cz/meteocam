@@ -113,7 +113,10 @@ Typical uses:
 - Automatic snapshot retention — delete captures older than a set number of
   days to bound disk usage, with favourites and pending build frames protected
 - GIF export with loop/single-play options
-- Background processing with real-time progress tracking and stall detection
+- Background processing with real-time progress tracking and stall detection;
+  missing snapshot files are skipped (and reported), and an output that comes
+  out shorter than the requested frames is marked failed instead of being
+  silently truncated
 
 ### Organization
 
@@ -639,9 +642,11 @@ A daily build shortly after your capture window closes is a good default.
   their database records, then updates the job's storage totals
 - Favourites are **never** auto-deleted — a favourite is an explicit
   "keep this one"
-- Snapshots still needed by a pending auto-build are protected, and jobs with
-  a build in progress (or queued for one) are skipped, so a render can't lose
-  its input frames
+- Snapshots still needed by a pending auto-build are protected. A nightly
+  auto-build does **not** block the sweep (the frames it renders are newer
+  than the cutoff); a manual build of an older range does, so a render can't
+  lose its input frames. A sweep that had to skip a job is retried shortly
+  instead of waiting until the next day
 - **Run Cleanup Now** in the job detail runs the sweep immediately; the API
   exposes `GET /api/jobs/{id}/retention` and
   `POST /api/jobs/{id}/retention/purge`
@@ -1376,6 +1381,23 @@ Encoding is CPU-heavy. Raise the compose CPU/memory limits, lower the build
 quality, or increase `VIDEO_BUILD_STALL_TIMEOUT` if your hardware is very
 slow. The stall timeout only triggers when ffmpeg produces *no output at all*
 for that long.
+
+**A nightly timelapse stops early, has a long gap, or a day is missing**
+
+A gap means there are no snapshots for that period. Check the container/host
+uptime (`docker compose ps`, host logs) and the Events log for `storage_low`,
+capture failures and restarts. Snapshot rows whose image file is missing are
+skipped and reported by the build (the rest of the day is still rendered)
+instead of silently truncating the video at that point; run **Maintenance →
+Scan** to find and clean up rows whose files are gone. An output that comes
+out much shorter than its frame count is marked failed rather than completed.
+
+**Snapshots disappeared sooner than the retention window**
+
+Older releases could move the retention cutoff forward to the last
+auto-build, deleting everything before it after a restart. Update to the
+current release. Snapshots deleted by that bug can only be recovered from a
+backup.
 
 **Do Docker builds use much disk space over time?**
 

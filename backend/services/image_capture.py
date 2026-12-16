@@ -156,11 +156,14 @@ def capture_image(job: Dict[str, Any], force: bool = False) -> tuple[bool, Optio
                 except Exception as e:
                     logger.debug(f"Could not detect source dimensions for job {job['id']}: {e}")
             
-            # Generate thumbnail for the captured image
-            try:
-                generate_thumbnail(output_path)
-            except Exception as thumb_err:
-                logger.warning(f"Thumbnail generation failed for {output_path}: {thumb_err}")
+            # Generate thumbnail for the captured image. generate_thumbnail()
+            # reports failures through its return value (it never raises), so
+            # ignoring the tuple used to hide broken thumbnails entirely.
+            thumb_ok, thumb_err = generate_thumbnail(output_path)
+            if not thumb_ok:
+                logger.warning(
+                    f"Thumbnail generation failed for {output_path}: {thumb_err}"
+                )
             
             # Record capture in database
             with get_db() as conn:

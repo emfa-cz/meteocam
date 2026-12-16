@@ -200,10 +200,13 @@ def test_daily_midnight_build_uses_previous_schedule_boundary_as_start(
             "SELECT * FROM jobs WHERE id = ?", (job["id"],)
         ).fetchone())
 
-    # The next daily window starts exactly where this one ended, and the
-    # pending range is protected from the 3-day retention sweep.
+    # The next daily window starts exactly where this one ended. The pending
+    # range is protected by clamping retention backward, never by moving the
+    # cutoff forward to the last build.
     assert updated["last_auto_build_at"] == to_iso(midnight)
-    assert get_retention_cutoff(updated, now) == to_iso(midnight)
+    assert get_retention_cutoff(updated, now) == to_iso(
+        midnight + timedelta(seconds=7) - timedelta(days=3)
+    )
 
     rows = _video_rows(job["id"])
     assert rows[0]["name"] == f"Test Job_auto_{previous_midnight:%Y%m%d}"

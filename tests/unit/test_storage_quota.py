@@ -128,6 +128,38 @@ def test_quota_protects_frames_a_pending_build_needs(isolated_db, captures_base)
     assert oldest >= to_iso(last_build)
 
 
+def test_quota_runs_during_auto_build_but_protects_pending_frames(isolated_db, captures_base):
+    """The nightly build must not freeze quota cleanup: the frames it renders
+    are newer than last_auto_build_at and stay protected regardless."""
+    now = get_now()
+    job = _setup_job(now, captures_base, 4, size=MB)
+    last_build = now - timedelta(minutes=2.5)
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE jobs SET storage_quota_mb = 1, auto_build_enabled = 1, "
+            "last_auto_build_at = ?, auto_build_in_progress = 1 WHERE id = ?",
+            (to_iso(last_build), job["id"]),
+        )
+        conn.execute(
+            """INSERT INTO processed_videos (job_id, job_name, name, file_path, file_size,
+                   resolution, framerate, quality, total_frames, duration_seconds,
+                   status, build_source, created_at)
+               VALUES (?, 'quota', 'v', '', 0, '1920x1080', 30, 'medium', 0, 0,
+                       'processing', 'auto', ?)""",
+            (job["id"], to_iso(now)),
+        )
+        job = dict(conn.execute("SELECT * FROM jobs WHERE id = ?", (job["id"],)).fetchone())
+
+    result = purge_job_to_quota(job, now)
+
+    assert result["deleted"] == 2  # only the two oldest (before last build)
+    with get_db() as conn:
+        oldest = conn.execute(
+            "SELECT MIN(captured_at) FROM captures WHERE job_id = ?", (job["id"],)
+        ).fetchone()[0]
+    assert oldest >= to_iso(last_build)
+
+
 def test_disk_guard_settings_and_threshold(isolated_db, tmp_path):
     assert disk_guard.get_min_free_gb() == 0.0
     assert disk_guard.disk_is_low(str(tmp_path)) is False  # disabled

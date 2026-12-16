@@ -89,6 +89,48 @@ def test_purge_deletes_only_expired_snapshots(isolated_db, captures_base):
     assert os.path.exists(os.path.join(captures_base, fresh_rel))
 
 
+def test_purge_keeps_the_full_three_day_window_after_a_midnight_build(isolated_db, captures_base):
+    """Regression: a completed nightly build must not turn 3-day retention into
+    "delete everything older than the last build" (which wiped snapshots past
+    the configured window)."""
+    now = get_now().replace(hour=12, minute=0, second=0, microsecond=0)
+    midnight = now.replace(hour=0)
+    with get_db() as conn:
+        job_id = insert_job(conn, capture_path="1_myjob")
+        cursor = conn.cursor()
+        cursor.execute(
+            """UPDATE jobs
+               SET retention_days = 3, auto_build_enabled = 1, last_auto_build_at = ?
+               WHERE id = ?""",
+            (to_iso(midnight), job_id)
+        )
+
+        expired_rel = _make_capture_file(captures_base, job_id, "day4.jpg")
+        in_window_rels = []
+        for index, age in enumerate((timedelta(days=2, hours=12),
+                                     timedelta(days=1, hours=12),
+                                     timedelta(hours=2))):
+            rel = _make_capture_file(captures_base, job_id, f"kept{index}.jpg")
+            _insert_capture(conn, job_id, to_iso(now - age), rel)
+            in_window_rels.append(rel)
+        _insert_capture(conn, job_id, to_iso(now - timedelta(days=4)), expired_rel)
+
+        job = dict(cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+
+    # The cutoff is the raw 3-day boundary, not the last build (today 00:00).
+    assert get_retention_cutoff(job, now) == to_iso(now - timedelta(days=3))
+
+    result = purge_expired_captures(job, now)
+
+    assert result["deleted"] == 1
+    with get_db() as conn:
+        cursor = conn.cursor()
+        rows = cursor.execute(
+            "SELECT file_path FROM captures WHERE job_id = ?", (job_id,)
+        ).fetchall()
+    assert {r["file_path"] for r in rows} == set(in_window_rels)
+
+
 def test_purge_keeps_favorite_snapshots(isolated_db, captures_base):
     now = get_now()
     with get_db() as conn:
@@ -160,33 +202,93 @@ def test_purge_skips_job_with_build_in_progress(isolated_db, captures_base):
     result = purge_expired_captures(job, now)
 
     assert result["deleted"] == 0
+    assert result["skipped"] is True
     with get_db() as conn:
         cursor = conn.cursor()
         assert cursor.execute("SELECT COUNT(*) FROM captures WHERE job_id = ?", (job_id,)).fetchone()[0] == 1
 
 
+def test_purge_runs_during_auto_build_but_keeps_its_pending_frames(isolated_db, captures_base):
+    """Retention must not be paused by the nightly auto-builds themselves.
+
+    They start at midnight — exactly when the daily sweep is due — and the
+    frames they render are protected by the cutoff. Skipping the sweep here
+    would postpone freeing space until the builds finish."""
+    now = get_now()
+    last_build = now - timedelta(days=2)
+    with get_db() as conn:
+        job_id = insert_job(conn, capture_path="1_myjob")
+        cursor = conn.cursor()
+        cursor.execute(
+            """UPDATE jobs
+               SET retention_days = 1, auto_build_enabled = 1,
+                   last_auto_build_at = ?, auto_build_in_progress = 1
+               WHERE id = ?""",
+            (to_iso(last_build), job_id)
+        )
+        # An auto-build is rendering right now.
+        cursor.execute(
+            """INSERT INTO processed_videos (job_id, job_name, name, file_path, file_size,
+                   resolution, framerate, quality, total_frames, duration_seconds,
+                   status, build_source, created_at)
+               VALUES (?, 'myjob', 'v', '', 0, '1920x1080', 30, 'medium', 0, 0,
+                       'processing', 'auto', ?)""",
+            (job_id, to_iso(now))
+        )
+
+        expired_rel = _make_capture_file(captures_base, job_id, "expired.jpg")
+        pending_rel = _make_capture_file(captures_base, job_id, "pending.jpg")
+        _insert_capture(conn, job_id, to_iso(now - timedelta(days=4)), expired_rel)
+        _insert_capture(conn, job_id, to_iso(now - timedelta(days=1, hours=12)), pending_rel)
+
+        job = dict(cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+
+    result = purge_expired_captures(job, now)
+
+    assert result["skipped"] is False
+    assert result["deleted"] == 1
+    with get_db() as conn:
+        cursor = conn.cursor()
+        rows = cursor.execute(
+            "SELECT file_path FROM captures WHERE job_id = ?", (job_id,)
+        ).fetchall()
+    assert [r["file_path"] for r in rows] == [pending_rel]
+
+
 def test_retention_cutoff_protects_pending_auto_build_frames():
     """A pending auto-build covers (last_auto_build_at, now] — retention must
-    not delete those frames, even when the raw window has already passed."""
+    not move the cutoff forward to the last build (that would delete far more
+    than the configured window). It may only move it backward, to protect a
+    build whose window outlives the raw retention boundary."""
     now = get_now()
-    last_build = now - timedelta(hours=20)
-    job = {
+    # Last build 20h ago: the raw 24h window already protects everything since
+    # then, so the cutoff stays at the raw boundary.
+    recent_job = {
         "id": 1,
         "retention_days": 1,
         "auto_build_enabled": 1,
-        "last_auto_build_at": to_iso(last_build),
+        "last_auto_build_at": to_iso(now - timedelta(hours=20)),
     }
-    # Raw cutoff (24h) is older than the last build (20h) -> clamped forward
-    assert get_retention_cutoff(job, now) == to_iso(last_build)
+    assert get_retention_cutoff(recent_job, now) == to_iso(now - timedelta(days=1))
+
+    # Last build 3 days ago: frames captured since then are still pending, so
+    # the cutoff must not advance past that build even though the raw 1-day
+    # window has long passed.
+    stale_job = dict(recent_job, last_auto_build_at=to_iso(now - timedelta(days=3)))
+    assert get_retention_cutoff(stale_job, now) == to_iso(now - timedelta(days=3))
 
     # With auto-build disabled there is nothing pending, so the raw window applies
-    job_off = dict(job, auto_build_enabled=0)
+    job_off = dict(stale_job, auto_build_enabled=0)
     assert get_retention_cutoff(job_off, now) == to_iso(now - timedelta(days=1))
 
 
 def test_purge_keeps_frames_a_pending_auto_build_still_needs(isolated_db, captures_base):
     now = get_now()
-    last_build = now - timedelta(hours=20)
+    # The last build was 3 days ago and the next one has not run yet, so the
+    # pending window is (3 days ago, now]. A 1-day retention window must not
+    # delete frames inside that window even though they are already older
+    # than the retention window.
+    last_build = now - timedelta(days=3)
     with get_db() as conn:
         job_id = insert_job(conn, capture_path="1_myjob")
         cursor = conn.cursor()
@@ -197,16 +299,16 @@ def test_purge_keeps_frames_a_pending_auto_build_still_needs(isolated_db, captur
             (to_iso(last_build), job_id)
         )
 
-        # 2 days old: older than the 1-day window AND older than the last build
+        # 5 days old: older than both windows -> deleted
         stale_rel = _make_capture_file(captures_base, job_id, "stale.jpg")
-        # 20h old: outside the raw 1-day window but still inside the pending
-        # build's (last_auto_build_at, now] range
+        # 2 days old: outside the raw 1-day window but still inside the
+        # pending build's (last_auto_build_at, now] range -> kept
         pending_rel = _make_capture_file(captures_base, job_id, "pending.jpg")
-        # 2h old: comfortably inside both windows
+        # 2 hours old: comfortably inside both windows -> kept
         fresh_rel = _make_capture_file(captures_base, job_id, "fresh.jpg")
 
-        _insert_capture(conn, job_id, to_iso(now - timedelta(days=2)), stale_rel)
-        _insert_capture(conn, job_id, to_iso(last_build + timedelta(hours=1)), pending_rel)
+        _insert_capture(conn, job_id, to_iso(now - timedelta(days=5)), stale_rel)
+        _insert_capture(conn, job_id, to_iso(now - timedelta(days=2)), pending_rel)
         _insert_capture(conn, job_id, to_iso(now - timedelta(hours=2)), fresh_rel)
 
         job = dict(cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
@@ -287,6 +389,59 @@ def test_check_retention_throttles_to_one_sweep_per_day():
         retention._sweep_in_progress = False
         retention._last_sweep_date = None
         retention._spawn_sweep_thread = original
+
+
+def test_sweep_retries_after_skipping_a_job_with_a_build_in_progress(isolated_db, captures_base, monkeypatch):
+    """A sweep that had to skip a job must not wait until tomorrow: the very
+    next midnight window is also when the daily builds run, so a single skip
+    used to postpone cleanup (and the space it frees) by ~24 hours."""
+    now = get_now()
+    with get_db() as conn:
+        job_id = insert_job(conn, capture_path="1_myjob")
+        cursor = conn.cursor()
+        cursor.execute("UPDATE jobs SET retention_days = 1 WHERE id = ?", (job_id,))
+        rel = _make_capture_file(captures_base, job_id, "a.jpg")
+        _insert_capture(conn, job_id, to_iso(now - timedelta(days=5)), rel)
+        cursor.execute(
+            """INSERT INTO processed_videos (job_id, job_name, name, file_path, file_size,
+                   resolution, framerate, quality, total_frames, duration_seconds, status, created_at)
+               VALUES (?, 'myjob', 'v', '', 0, '1920x1080', 30, 'medium', 0, 0, 'processing', ?)""",
+            (job_id, to_iso(now))
+        )
+
+    original_spawn = retention._spawn_sweep_thread
+    retention._last_sweep_date = None
+    retention._sweep_in_progress = False
+    retention._next_sweep_attempt = None
+    try:
+        assert _run_sweep(now) == []
+        retry_at = retention._next_sweep_attempt
+        assert retry_at is not None, "a skipped job must schedule a retry"
+        assert retry_at > now
+
+        started = []
+
+        def fake_spawn(when):
+            started.append(when)
+            # Simulate the spawned sweep finishing immediately.
+            retention._sweep_in_progress = False
+
+        retention._spawn_sweep_thread = fake_spawn
+        retention._last_sweep_date = now.date()
+
+        # The daily throttle still applies until the retry moment arrives.
+        monkeypatch.setattr(retention, "get_now", lambda: retry_at - timedelta(seconds=1))
+        check_retention()
+        assert started == [], "must not retry before the delay has passed"
+
+        monkeypatch.setattr(retention, "get_now", lambda: retry_at + timedelta(seconds=1))
+        check_retention()
+        assert len(started) == 1, "the sweep must be retried once the delay has passed"
+    finally:
+        retention._sweep_in_progress = False
+        retention._last_sweep_date = None
+        retention._next_sweep_attempt = None
+        retention._spawn_sweep_thread = original_spawn
 
 
 def test_next_retention_cleanup_at(isolated_db, captures_base):

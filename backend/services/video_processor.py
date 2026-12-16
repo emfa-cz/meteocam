@@ -33,6 +33,73 @@ def _ffmpeg_concat_escape(path: str) -> str:
 
 _RESOLUTION_RE = re.compile(r'^\d+x\d+$')
 
+# An output shorter than this fraction of the concat list's nominal duration is
+# treated as a truncated build, not a success. ffmpeg exits 0 when the concat
+# demuxer cannot open an input file, leaving a video that just stops at that
+# point; the exit code alone must not be trusted.
+TRUNCATION_TOLERANCE = 0.9
+
+
+def _is_usable_frame(path: str) -> bool:
+    """True when a capture file exists and is not empty.
+
+    Only a cheap filesystem check: decoding every frame before the build would
+    double the work. Corrupt-but-present files are caught by the post-build
+    duration check instead.
+    """
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _probe_video_duration(video_path: str) -> Optional[float]:
+    """Duration of a video in seconds via ffprobe, or None when unavailable."""
+    try:
+        result = subprocess.run(
+            [
+                'ffprobe', '-v', 'error',
+                '-show_entries', 'format=duration',
+                '-of', 'csv=p=0',
+                video_path,
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return float(result.stdout.strip())
+    except Exception:
+        pass
+    return None
+
+
+def _detect_truncated_output(output_path: str, expected_frames: int,
+                             framerate: int, last_frame_count: int) -> Optional[str]:
+    """Error message when ffmpeg produced far less video than the list asked for.
+
+    Prefers ffprobe's duration, falling back to the last progress frame count.
+    Returns None when the output looks complete or cannot be verified.
+    """
+    if expected_frames <= 0 or framerate <= 0:
+        return None
+
+    expected_duration = expected_frames / framerate
+    probed = _probe_video_duration(output_path)
+    if probed is not None:
+        observed = probed
+    elif last_frame_count:
+        observed = last_frame_count / framerate
+    else:
+        return None
+
+    if observed >= expected_duration * TRUNCATION_TOLERANCE:
+        return None
+
+    return (
+        f"FFMPEG output is truncated: expected about {expected_duration:.1f}s "
+        f"({expected_frames} frames at {framerate} fps), got {observed:.1f}s. "
+        "At least one snapshot file could not be read."
+    )
+
 
 def _scale_filter(resolution: Optional[str]) -> Optional[str]:
     """Build the ffmpeg `-vf` value for the requested output size.
@@ -170,17 +237,6 @@ def process_video(
         from .text_overlay import config_is_active
         use_overlay = not use_snapshot_overlays and config_is_active(text_overlay)
 
-        # 'native' output: probe the first frame so the video record reports
-        # its real dimensions instead of the placeholder value.
-        if not resolution or resolution == 'native':
-            size = _probe_image_size(captures[0][2])  # capture[2] is file_path
-            if size:
-                with get_db() as conn:
-                    conn.execute(
-                        "UPDATE processed_videos SET resolution = ? WHERE id = ?",
-                        (f"{size[0]}x{size[1]}", video_id),
-                    )
-        
         if use_overlay:
             # Process frames with text overlay using PIL
             from .text_overlay import process_frames_with_overlay
@@ -207,25 +263,80 @@ def process_video(
             
             logger.info(f"Text overlay applied to {len(overlay_paths)} frames")
         
+        # Resolve every input path before handing the list to ffmpeg. The
+        # concat demuxer stops silently at the first entry it cannot open (and
+        # still exits 0), which used to truncate a whole timelapse at a single
+        # missing file. Drop such frames here with a warning and build the
+        # rest of the range instead.
+        from ..helpers.file_helpers import resolve_capture_path, overlay_companion_path
+
+        if use_overlay:
+            candidate_paths = list(overlay_paths)
+        else:
+            candidate_paths = []
+            for capture in captures:
+                abs_fp = resolve_capture_path(capture[2])  # capture[2] is file_path
+                if use_snapshot_overlays:
+                    # Prefer the overlay-baked twin; fall back to the clean
+                    # capture (e.g. frames captured before the job switched
+                    # to a snapshot-overlay target).
+                    twin = overlay_companion_path(abs_fp)
+                    if os.path.exists(twin):
+                        abs_fp = twin
+                candidate_paths.append(abs_fp)
+
+        frame_paths = []
+        missing_paths = []
+        for path in candidate_paths:
+            if _is_usable_frame(path):
+                frame_paths.append(path)
+            else:
+                missing_paths.append(path)
+
+        if not frame_paths:
+            _update_video_status(
+                video_id, 'failed', 0,
+                f"No readable capture files ({len(missing_paths)} missing or empty)"
+            )
+            return
+
+        if missing_paths:
+            logger.warning(
+                f"Video {video_id}: skipping {len(missing_paths)} of "
+                f"{len(candidate_paths)} missing/empty capture file(s) "
+                f"(first: {missing_paths[0]})"
+            )
+            add_event(
+                f"Video build (ID: {video_id}) skipped {len(missing_paths)} missing snapshot file(s)",
+                "video",
+                {
+                    "video_id": video_id,
+                    "missing": len(missing_paths),
+                    "expected": len(candidate_paths),
+                },
+            )
+
+        # Progress and the recorded duration describe the frames actually
+        # built, not rows whose files have disappeared.
+        total_frames = len(frame_paths)
+        expected_frames = len(frame_paths)
+
+        # 'native' output: probe the first usable frame so the video record
+        # reports its real dimensions instead of the placeholder value.
+        if not resolution or resolution == 'native':
+            size = _probe_image_size(frame_paths[0])
+            if size:
+                with get_db() as conn:
+                    conn.execute(
+                        "UPDATE processed_videos SET resolution = ? WHERE id = ?",
+                        (f"{size[0]}x{size[1]}", video_id),
+                    )
+
         with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
             list_file = f.name
-            if use_overlay:
-                for path in overlay_paths:
-                    f.write(f"file '{_ffmpeg_concat_escape(path)}'\n")
-                    f.write(f"duration {1/framerate}\n")
-            else:
-                from ..helpers.file_helpers import resolve_capture_path, overlay_companion_path
-                for capture in captures:
-                    abs_fp = resolve_capture_path(capture[2])  # capture[2] is file_path
-                    if use_snapshot_overlays:
-                        # Prefer the overlay-baked twin; fall back to the clean
-                        # capture (e.g. frames captured before the job switched
-                        # to a snapshot-overlay target).
-                        twin = overlay_companion_path(abs_fp)
-                        if os.path.exists(twin):
-                            abs_fp = twin
-                    f.write(f"file '{_ffmpeg_concat_escape(abs_fp)}'\n")
-                    f.write(f"duration {1/framerate}\n")
+            for path in frame_paths:
+                f.write(f"file '{_ffmpeg_concat_escape(path)}'\n")
+                f.write(f"duration {1/framerate}\n")
         
         try:
             # Ensure output directory exists
@@ -288,6 +399,7 @@ def process_video(
                 # detected and killed instead of blocking this worker
                 # thread (and its BackgroundTasks thread-pool slot) forever.
                 stderr_lines = []
+                last_frame_count = 0
                 stalled = False
                 sel = selectors.DefaultSelector()
                 sel.register(process.stderr, selectors.EVENT_READ)
@@ -312,6 +424,7 @@ def process_video(
                             try:
                                 frame_str = line.split('frame=')[1].split()[0]
                                 current_frame = int(frame_str)
+                                last_frame_count = max(last_frame_count, current_frame)
                                 if use_overlay:
                                     # Overlay used 40%, encoding uses remaining 60%
                                     progress = 40 + (current_frame / total_frames) * 60
@@ -339,6 +452,24 @@ def process_video(
             if process.returncode == 0 and os.path.exists(output_path):
                 file_size = os.path.getsize(output_path)
                 duration = total_frames / framerate
+
+                # ffmpeg exits 0 even when the concat demuxer aborts on an
+                # unreadable input, leaving a video that just stops there.
+                # Compare the produced duration with the requested frame
+                # count instead of trusting the exit code alone.
+                truncation_error = _detect_truncated_output(
+                    output_path, expected_frames, framerate, last_frame_count
+                )
+                if truncation_error:
+                    logger.error(f"Video processing failed: {truncation_error}")
+                    try:
+                        os.remove(output_path)
+                    except OSError as e:
+                        logger.warning(
+                            f"Could not remove truncated output {output_path}: {e}"
+                        )
+                    _update_video_status(video_id, 'failed', 0, truncation_error)
+                    return
                 
                 _update_video_completed(
                     video_id=video_id,

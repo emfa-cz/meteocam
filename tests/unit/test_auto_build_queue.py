@@ -193,6 +193,9 @@ def test_queued_build_frames_survive_retention(isolated_db, captures_base):
     result = retention.purge_expired_captures(job, now)
 
     assert result["deleted"] == 0
+    # The auto-build no longer pauses the sweep; the frozen frame must be
+    # protected by the cutoff itself.
+    assert result["skipped"] is False
     with get_db() as conn:
         remaining = conn.execute(
             "SELECT COUNT(*) FROM captures WHERE job_id = ?", (job["id"],)

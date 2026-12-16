@@ -28,9 +28,15 @@ from .notifications import send_event
 
 logger = logging.getLogger(__name__)
 
-# A job with years of snapshots could otherwise make one sweep enormous.
-# Anything beyond this is picked up by a later sweep.
+# Candidate rows collected per batch. A batch is fully processed (files then
+# rows) before the next one is selected, so the candidate list never gets stale.
 MAX_DELETES_PER_JOB = 5000
+
+# Safety cap for one job in one sweep. Beyond this the sweep reports itself as
+# truncated and is retried shortly: a high-frequency job can produce more
+# expired snapshots per day than MAX_DELETES_PER_JOB, and waiting a full day
+# for the next sweep would let the backlog grow without bound.
+MAX_DELETES_PER_SWEEP = 50000
 
 # Rows removed per write transaction, so the SQLite write lock is never held
 # long enough to make a concurrent capture fail with "database is locked".
@@ -39,6 +45,13 @@ DELETE_CHUNK_SIZE = 500
 _sweep_lock = threading.Lock()
 _last_sweep_date = None
 _sweep_in_progress = False
+# Set when a sweep had to skip a job (build in progress) or hit the per-sweep
+# cap: the day is not considered done and the sweep is retried after this
+# instant instead of waiting for tomorrow.
+_next_sweep_attempt: Optional[datetime] = None
+
+# How long to wait before retrying a sweep that could not handle every job.
+RETENTION_RETRY_DELAY = timedelta(minutes=15)
 
 
 def _captures_base() -> str:
@@ -51,11 +64,13 @@ def _captures_base() -> str:
 def _effective_cutoff(job: dict, now: datetime) -> Optional[datetime]:
     """The instant before which snapshots are eligible for deletion.
 
-    The raw `now - retention_days` boundary is clamped forward for jobs with
-    auto-build enabled: a pending build covers (last_auto_build_at, now], so
-    deleting those frames would silently drop them from the next video.
-    Without this, a 1-day retention window combined with a daily build could
-    destroy the very frames the next build is about to render.
+    The raw `now - retention_days` boundary is clamped *backward* (to the
+    earlier of the two) for jobs with auto-build enabled: a pending build
+    covers (last_auto_build_at, now], so deleting those frames would silently
+    drop them from the next video. Clamping the other way — moving the cutoff
+    forward to last_auto_build_at — deletes everything since the previous
+    build instead of everything older than the window, which can wipe days of
+    snapshots the user asked to keep.
 
     Returns None when retention is disabled for the job.
     """
@@ -76,8 +91,9 @@ def _effective_cutoff(job: dict, now: datetime) -> Optional[datetime]:
                     f"applying retention without the auto-build guard"
                 )
             else:
-                if cutoff < pending_from:
-                    cutoff = pending_from
+                # Never move the cutoff past the start of the pending build
+                # window; that would delete frames the next video needs.
+                cutoff = min(cutoff, pending_from)
 
     return cutoff
 
@@ -136,9 +152,9 @@ def _job_has_build_in_progress(cursor, job_id: int) -> bool:
     """True if this job's video build is rendering or waiting in the queue.
 
     A queued auto-build has no processed-video row yet, so the job's
-    auto_build_in_progress flag must be checked as well. Otherwise a retention
-    sweep that runs while the build waits behind other renders could delete
-    the very snapshots it was queued to render.
+    auto_build_in_progress flag must be checked as well. Otherwise a cleanup
+    that runs while the build waits behind other renders could delete the very
+    snapshots it was queued to render.
     """
     cursor.execute(
         "SELECT 1 FROM processed_videos WHERE job_id = ? AND status = 'processing' LIMIT 1",
@@ -153,49 +169,65 @@ def _job_has_build_in_progress(cursor, job_id: int) -> bool:
     return cursor.fetchone() is not None
 
 
-def purge_expired_captures(job: dict, now: Optional[datetime] = None) -> dict:
-    """Delete expired snapshots for a single job.
+def _job_blocks_retention(cursor, job: dict) -> bool:
+    """True when the time-based retention sweep must skip this job for now.
 
-    Returns {'job_id', 'deleted', 'bytes_freed'}; all zero when nothing expired
-    or the job was skipped.
+    An auto-build only ever renders frames captured after
+    ``last_auto_build_at``, and `_effective_cutoff` never moves the cutoff past
+    that instant — so pruning expired snapshots while it runs is safe and is
+    exactly the cleanup that frees space for the nightly builds. Treating the
+    auto-build as a blocker used to postpone cleanup for as long as the builds
+    ran (they start at midnight, the same moment the daily sweep is due).
 
-    Deliberately split into short transactions with the filesystem work done in
-    between: a sweep can touch thousands of files, and holding a SQLite write
-    lock across that would make concurrent captures fail with "database is
-    locked".
+    A manual build can reference arbitrary old captures, which the cutoff does
+    not protect, so it still blocks the sweep.
+    """
+    if job.get('auto_build_enabled'):
+        cursor.execute(
+            """SELECT 1 FROM processed_videos
+               WHERE job_id = ? AND status = 'processing'
+                 AND COALESCE(build_source, 'manual') != 'auto'
+               LIMIT 1""",
+            (job['id'],)
+        )
+        return cursor.fetchone() is not None
+    return _job_has_build_in_progress(cursor, job['id'])
+
+
+def _delete_expired_batch(job: dict, cutoff_iso: str, limit: int,
+                          captures_base: str) -> tuple:
+    """Delete up to `limit` expired snapshots for one job.
+
+    Returns ``(deleted, bytes_freed, skipped)``. ``skipped`` is True when a
+    build that needs the frames is running (or queued), in which case nothing
+    is deleted and the caller must stop.
     """
     job_id = job['id']
-    now = now or get_now()
-    result = {'job_id': job_id, 'deleted': 0, 'bytes_freed': 0}
-
-    cutoff_iso = get_retention_cutoff(job, now)
-    if cutoff_iso is None:
-        return result
+    job_name = job.get('name') or ''
 
     # Phase 1: short read transaction to collect the candidates
     with get_db() as conn:
         cursor = conn.cursor()
 
-        if _job_has_build_in_progress(cursor, job_id):
+        if _job_blocks_retention(cursor, job):
             logger.info(
-                f"Retention: skipping job {job_id} ('{job['name']}') — video build in progress"
+                f"Retention: skipping job {job_id} ('{job_name}') — video build in progress"
             )
-            return result
+            return 0, 0, True
 
         cursor.execute("""
             SELECT id, file_path, file_size FROM captures
             WHERE job_id = ? AND captured_at < ? AND COALESCE(is_favorite, 0) = 0
             ORDER BY captured_at ASC
             LIMIT ?
-        """, (job_id, cutoff_iso, MAX_DELETES_PER_JOB))
+        """, (job_id, cutoff_iso, limit))
         expired = [dict_from_row(row) for row in cursor.fetchall()]
 
     if not expired:
-        return result
+        return 0, 0, False
 
     # Phase 2: delete files and thumbnails with no transaction held
     bytes_freed = 0
-    captures_base = _captures_base()
     for capture in expired:
         abs_path = resolve_capture_path(capture['file_path'])
         try:
@@ -216,8 +248,65 @@ def purge_expired_captures(job: dict, now: Optional[datetime] = None) -> dict:
         with get_db() as conn:
             conn.execute(f"DELETE FROM captures WHERE id IN ({placeholders})", ids)
 
-    # Phase 4: recompute (rather than decrement) the cached job stats, so
-    # repeated sweeps can't drift away from reality
+    return len(expired), bytes_freed, False
+
+
+def purge_expired_captures(job: dict, now: Optional[datetime] = None) -> dict:
+    """Delete expired snapshots for a single job.
+
+    Returns {'job_id', 'deleted', 'bytes_freed', 'skipped', 'truncated'}; all
+    zero when nothing expired. ``skipped`` reports a job that could not be
+    pruned because a build is in progress, ``truncated`` a job whose backlog
+    exceeded MAX_DELETES_PER_SWEEP (both tell the sweep to retry later).
+
+    Deliberately split into short transactions with the filesystem work done in
+    between: a sweep can touch thousands of files, and holding a SQLite write
+    lock across that would make concurrent captures fail with "database is
+    locked".
+    """
+    job_id = job['id']
+    now = now or get_now()
+    result = {
+        'job_id': job_id,
+        'deleted': 0,
+        'bytes_freed': 0,
+        'skipped': False,
+        'truncated': False,
+    }
+
+    cutoff_iso = get_retention_cutoff(job, now)
+    if cutoff_iso is None:
+        return result
+
+    captures_base = _captures_base()
+    batch_size = min(MAX_DELETES_PER_JOB, MAX_DELETES_PER_SWEEP)
+    while result['deleted'] < MAX_DELETES_PER_SWEEP:
+        limit = min(batch_size, MAX_DELETES_PER_SWEEP - result['deleted'])
+        deleted, bytes_freed, skipped = _delete_expired_batch(
+            job, cutoff_iso, limit, captures_base
+        )
+        if skipped:
+            result['skipped'] = True
+            break
+        if not deleted:
+            break
+        result['deleted'] += deleted
+        result['bytes_freed'] += bytes_freed
+        if deleted < limit:
+            # The final batch was not full: no expired rows are left.
+            break
+
+    if result['deleted'] >= MAX_DELETES_PER_SWEEP:
+        # A high-frequency job can produce more expired snapshots than one
+        # sweep should delete; ask the caller to come back soon instead of
+        # leaving the backlog until tomorrow.
+        result['truncated'] = True
+
+    if not result['deleted']:
+        return result
+
+    # Recompute (rather than decrement) the cached job stats, so repeated
+    # sweeps can't drift away from reality
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -230,11 +319,9 @@ def purge_expired_captures(job: dict, now: Optional[datetime] = None) -> dict:
             (remaining_count, remaining_bytes, to_iso(now), job_id)
         )
 
-    result['deleted'] = len(expired)
-    result['bytes_freed'] = bytes_freed
     logger.info(
         f"Retention: deleted {result['deleted']} snapshot(s) "
-        f"({bytes_freed / 1024 / 1024:.1f} MB) older than {job.get('retention_days')} day(s) "
+        f"({result['bytes_freed'] / 1024 / 1024:.1f} MB) older than {job.get('retention_days')} day(s) "
         f"for job {job_id} ('{job['name']}')"
     )
     return result
@@ -266,7 +353,7 @@ def purge_job_to_quota(job: dict, now: Optional[datetime] = None) -> dict:
 
     with get_db() as conn:
         cursor = conn.cursor()
-        if _job_has_build_in_progress(cursor, job_id):
+        if _job_blocks_retention(cursor, job):
             logger.info(f"Quota: skipping job {job_id} ('{job['name']}') — video build in progress")
             return result
 
@@ -360,8 +447,14 @@ def check_retention(force: bool = False) -> None:
     Runs the sweep on a daemon thread so a job with thousands of expired
     snapshots can never stall the capture scheduler loop. Pass force=True to
     bypass the daily throttle (used by tests).
+
+    A sweep that could not prune every job (a build was in progress, or one
+    job's backlog hit MAX_DELETES_PER_SWEEP) is retried after
+    RETENTION_RETRY_DELAY instead of being skipped until the next day — the
+    daily throttle exists to avoid stacking sweeps, not to postpone cleanup
+    by up to 24 hours when the first attempt was blocked.
     """
-    global _last_sweep_date, _sweep_in_progress
+    global _last_sweep_date, _sweep_in_progress, _next_sweep_attempt
 
     now = get_now()
     today = now.date()
@@ -370,20 +463,23 @@ def check_retention(force: bool = False) -> None:
         if _sweep_in_progress:
             return
         if not force and _last_sweep_date == today:
-            return
+            if _next_sweep_attempt is None or now < _next_sweep_attempt:
+                return
         # Claim the day up front so a slow sweep can't be re-triggered while
         # it is still deleting files.
         _sweep_in_progress = True
         _last_sweep_date = today
+        _next_sweep_attempt = None
 
     _spawn_sweep_thread(now)
 
 
 def _run_sweep(now: datetime) -> list:
     """Delete expired snapshots for every job with retention enabled."""
-    global _sweep_in_progress
+    global _sweep_in_progress, _next_sweep_attempt
 
     results = []
+    needs_retry = False
     try:
         with get_db() as conn:
             cursor = conn.cursor()
@@ -399,7 +495,10 @@ def _run_sweep(now: datetime) -> list:
                 result = purge_expired_captures(job, now)
             except Exception as e:
                 logger.error(f"Retention: error pruning job {job.get('id')}: {e}", exc_info=True)
+                needs_retry = True
                 continue
+            if result.get('skipped') or result.get('truncated'):
+                needs_retry = True
             if result['deleted']:
                 results.append(result)
                 # Notification failures must not lose the sweep result
@@ -419,8 +518,17 @@ def _run_sweep(now: datetime) -> list:
                     logger.error(f"Retention: failed to record event for job {job['id']}: {e}")
     except Exception as e:
         logger.error(f"Retention sweep failed: {e}", exc_info=True)
+        needs_retry = True
     finally:
         with _sweep_lock:
             _sweep_in_progress = False
+            if needs_retry:
+                _next_sweep_attempt = get_now() + RETENTION_RETRY_DELAY
+                logger.info(
+                    f"Retention: some jobs could not be pruned; retrying after "
+                    f"{to_iso(_next_sweep_attempt)}"
+                )
+            else:
+                _next_sweep_attempt = None
 
     return results

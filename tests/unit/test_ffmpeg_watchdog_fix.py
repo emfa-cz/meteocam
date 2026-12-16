@@ -65,6 +65,11 @@ def video_setup(isolated_db, captures_base, videos_base):
         job_id = insert_job(conn)
         _insert_capture(conn, job_id)
         video_id = _insert_processed_video_row(conn, job_id)
+    # process_video() verifies every input file before invoking ffmpeg, so the
+    # fixture needs a real (content-irrelevant) file on disk. These tests
+    # replace ffmpeg itself, so the bytes are never decoded.
+    with open(os.path.join(captures_base, "frame_0001.jpg"), "wb") as handle:
+        handle.write(b"frame")
     return job_id, video_id
 
 
