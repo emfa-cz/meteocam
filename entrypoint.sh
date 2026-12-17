@@ -25,8 +25,27 @@ if [ "$CURRENT_UID" != "$PUID" ] || [ "$CURRENT_GID" != "$PGID" ]; then
     usermod -u "$PUID" -g "$PGID" appuser 2>/dev/null || true
 fi
 
-# Set ownership of directories (ignore errors for NFS/read-only mounts)
-chown -R "$PUID:$PGID" /app/data /app/import-staging /captures /timelapses /imports 2>/dev/null || true
+# Set ownership of directories (ignore errors for NFS/read-only mounts).
+# Only recurse when something is actually owned by a different user/group:
+# a full chown -R over week-old capture/timelapse trees can take minutes on
+# every restart even though the app already owns everything it created.
+needs_chown() {
+    local dir="$1" wrong
+    [ -e "$dir" ] || return 1
+    # Check the directory and a couple of levels of entries (job folders,
+    # date folders, files). If inspection fails, fall back to chown.
+    if ! wrong=$(find "$dir" -maxdepth 2 \( ! -uid "$PUID" -o ! -gid "$PGID" \) -print -quit 2>/dev/null); then
+        return 0
+    fi
+    [ -n "$wrong" ]
+}
+
+for dir in /app/data /app/import-staging /captures /timelapses /imports; do
+    if needs_chown "$dir"; then
+        echo "Fixing ownership of $dir for $PUID:$PGID" >&2
+        chown -R "$PUID:$PGID" "$dir" 2>/dev/null || true
+    fi
+done
 
 # Add appuser to the video group for V4L2 device access
 if getent group video > /dev/null 2>&1; then

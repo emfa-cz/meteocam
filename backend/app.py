@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Optional
 import uvicorn
 import logging
+import threading
 import sys
 import os
 
@@ -75,6 +76,15 @@ uvicorn_access_logger.addFilter(AccessLogFilter())
 scheduler = None
 
 
+def _run_thumbnail_backfill():
+    """Generate missing video thumbnails without blocking app startup."""
+    from .services.video_processor import backfill_thumbnails
+    try:
+        backfill_thumbnails()
+    except Exception as e:
+        logger.error(f"Thumbnail backfill failed: {e}", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events"""
@@ -99,9 +109,13 @@ async def lifespan(app: FastAPI):
     from .services.import_service import cleanup_stale_staging
     cleanup_stale_staging()
     
-    # Backfill thumbnails for existing videos
-    from .services.video_processor import backfill_thumbnails
-    backfill_thumbnails()
+    # Backfill missing thumbnails in the background: extracting frames with
+    # ffmpeg for a large library can take minutes and must not delay startup.
+    threading.Thread(
+        target=_run_thumbnail_backfill,
+        name="thumbnail-backfill",
+        daemon=True,
+    ).start()
 
     # Resume YouTube uploads that were queued before a restart
     from .services.youtube_upload import resume_pending_uploads
