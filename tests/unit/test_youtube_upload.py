@@ -276,6 +276,61 @@ def test_perform_upload_skips_already_uploaded(isolated_db, videos_base, monkeyp
     assert row["youtube_video_id"] == "OLD"
 
 
+def test_exchange_refresh_token_explains_401_invalid_client(monkeypatch):
+    """A wrong/rotated client secret or foreign refresh token must be actionable."""
+    body = b'{"error":"invalid_client","error_description":"The provided client secret is invalid."}'
+    monkeypatch.setattr(yu, "_request", lambda *a, **k: (401, body, {}))
+    with pytest.raises(yu.YouTubeUploadError) as exc:
+        yu._exchange_refresh_token({
+            "client_id": "cid", "client_secret": "bad", "refresh_token": "token"})
+    message = str(exc.value)
+    assert "Google rejected the OAuth client credentials (HTTP 401)" in message
+    assert "The provided client secret is invalid." in message
+    assert "Client secret" in message
+
+
+def test_exchange_refresh_token_explains_unauthorized_client(monkeypatch):
+    """A token generated with another client (e.g. raw OAuth Playground) is distinct."""
+    body = b'{"error":"unauthorized_client","error_description":"Unauthorized"}'
+    monkeypatch.setattr(yu, "_request", lambda *a, **k: (401, body, {}))
+    with pytest.raises(yu.YouTubeUploadError) as exc:
+        yu._exchange_refresh_token({
+            "client_id": "cid", "client_secret": "secret", "refresh_token": "foreign"})
+    message = str(exc.value)
+    assert "Google rejected the refresh token for this OAuth client (HTTP 401)" in message
+    assert "Generate a new refresh token" in message
+    assert "Use your own OAuth credentials" in message
+
+
+def test_exchange_refresh_token_explains_invalid_grant(monkeypatch):
+    body = b'{"error":"invalid_grant","error_description":"Token has been expired or revoked."}'
+    monkeypatch.setattr(yu, "_request", lambda *a, **k: (400, body, {}))
+    with pytest.raises(yu.YouTubeUploadError) as exc:
+        yu._exchange_refresh_token({
+            "client_id": "cid", "client_secret": "secret", "refresh_token": "old"})
+    message = str(exc.value)
+    assert "invalid_grant" in message
+    assert "expired, revoked" in message
+
+
+def test_exchange_refresh_token_returns_access_token(monkeypatch):
+    body = b'{"access_token":"ya29.token","expires_in":3599}'
+    captured = {}
+
+    def fake_request(url, method="GET", data=None, headers=None, timeout=120):
+        captured.update(url=url, method=method, data=data, headers=headers)
+        return 200, body, {}
+
+    monkeypatch.setattr(yu, "_request", fake_request)
+    token, expires_in = yu._exchange_refresh_token({
+        "client_id": "cid", "client_secret": "secret", "refresh_token": "refresh"})
+    assert token == "ya29.token"
+    assert expires_in == 3599
+    assert captured["method"] == "POST"
+    assert b"grant_type=refresh_token" in captured["data"]
+    assert b"refresh_token=refresh" in captured["data"]
+
+
 # ---------------------------------------------------------------------------
 # Auto-builder integration
 # ---------------------------------------------------------------------------

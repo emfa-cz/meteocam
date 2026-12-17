@@ -829,13 +829,20 @@ takes a few minutes:
    a name, add your own Google account under **Test users**, and save. (You can
    stay in *Testing* mode — you don't need to publish the app.)
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
-   - Application type: **Desktop app**.
+   - Application type: **Web application**.
+   - Under **Authorized redirect URIs**, add
+     `https://developers.google.com/oauthplayground`.
    - Copy the **Client ID** and **Client secret**.
+   - *(A Desktop app client also works for the token refresh, but it cannot be
+     combined with the OAuth Playground below — Playground requires its redirect
+     URI to be registered on the client.)*
 5. Generate a refresh token for the scope
    `https://www.googleapis.com/auth/youtube`. The quickest way is Google's own
    [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/):
    - Click the gear icon and tick **Use your own OAuth credentials**, then paste
-     the client ID and secret.
+     the client ID and secret. This is essential: without it, Playground issues
+     the refresh token for its own client and Meteocam gets HTTP 401
+     `invalid_client` when it tries to refresh it.
    - In the scope list, select **YouTube Data API v3 →
      `https://www.googleapis.com/auth/youtube`**, click **Authorize APIs** and
      sign in with the channel's Google account.
@@ -848,7 +855,14 @@ takes a few minutes:
 The refresh token is long-lived but Google invalidates it if you revoke access,
 change the account password (for apps in testing), or leave the app unused for
 long periods. If uploads start failing with an authentication error, repeat step
-5 and paste the new refresh token.
+5 and paste the new refresh token. An HTTP 401
+`invalid_client` ("The provided client secret is invalid") means the client
+secret was rotated or copied incorrectly: reset the secret in Google Cloud
+Console, download the new credentials, and register the same client pair in
+Meteocam. An HTTP 401 `unauthorized_client` ("Unauthorized") means the client
+ID/secret are valid but the refresh token was issued for a different OAuth
+client — most often because OAuth Playground was used without **Use your own
+OAuth credentials**; generate a new refresh token with your own credentials.
 
 ### Per-job upload settings
 

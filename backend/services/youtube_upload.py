@@ -111,6 +111,25 @@ def is_configured() -> bool:
 # HTTP + OAuth helpers (stdlib only)
 # ---------------------------------------------------------------------------
 
+def _extract_error_code(body: bytes) -> str:
+    text = (body or b"").decode("utf-8", errors="replace").strip()
+    try:
+        payload = json.loads(text) if text else {}
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    error = payload.get("error")
+    if isinstance(error, str):
+        return error.strip()
+    if isinstance(error, dict):
+        for key in ("status", "reason"):
+            value = error.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
 def _extract_google_error(body: bytes, fallback: str) -> str:
     text = (body or b"").decode("utf-8", errors="replace").strip()
     try:
@@ -195,9 +214,37 @@ def _exchange_refresh_token(credentials: Dict[str, str]) -> Tuple[str, int]:
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
     if status != 200:
+        error_code = _extract_error_code(body)
+        detail = _extract_google_error(body, "invalid or expired refresh token")
+        if error_code == "invalid_client":
+            # Google returns 401 invalid_client for a wrong/rotated client secret.
+            raise YouTubeUploadError(
+                f"Google rejected the OAuth client credentials (HTTP {status}): {detail}. "
+                "Check that the Client ID and Client secret belong to the same OAuth "
+                "client and that the secret has not been rotated."
+            )
+        if error_code == "unauthorized_client":
+            # The client pair is valid, but the refresh token was issued for a
+            # different OAuth client (commonly Playground's own credentials).
+            raise YouTubeUploadError(
+                f"Google rejected the refresh token for this OAuth client (HTTP {status}): "
+                f"{detail}. Generate a new refresh token with this exact Client ID and "
+                "Client secret; in OAuth Playground, tick 'Use your own OAuth credentials'."
+            )
+        if error_code == "invalid_grant":
+            raise YouTubeUploadError(
+                f"OAuth token refresh failed (HTTP {status}): {detail}. The refresh "
+                "token is expired, revoked or was issued for a different OAuth "
+                "client; generate a new refresh token."
+            )
+        if status == 401:
+            raise YouTubeUploadError(
+                f"Google rejected the OAuth credentials (HTTP {status}): {detail}. "
+                "Check the Client ID, Client secret and that the refresh token was "
+                "generated with this exact OAuth client."
+            )
         raise YouTubeUploadError(
-            f"OAuth token refresh failed (HTTP {status}): "
-            f"{_extract_google_error(body, 'invalid or expired refresh token')}"
+            f"OAuth token refresh failed (HTTP {status}): {detail}"
         )
     try:
         payload = json.loads(body.decode("utf-8"))
