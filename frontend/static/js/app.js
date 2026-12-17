@@ -9815,7 +9815,8 @@ let _wallSelectedIds = null; // null means "all jobs", including jobs added late
 let _wallSelectionLoaded = false;
 let _wallPreferencesLoaded = false;
 let _wallLayoutMode = 'auto'; // 'auto' | 'custom'
-let _wallCustomRects = {};    // job id -> normalized { x, y, w, h }
+let _wallLayoutAspect = 16 / 9; // design stage aspect ratio custom rects are normalized to
+let _wallCustomRects = {};    // job id -> normalized { x, y, w, h } within that canvas
 let _wallEditing = false;
 let _wallSelectedTileId = null;
 let _wallDrag = null;
@@ -10027,6 +10028,46 @@ function sanitizeWallRect(rect) {
     };
 }
 
+/**
+ * Fit the custom layout's design canvas into the current stage without
+ * changing its aspect ratio. Custom rectangles are fractions of this canvas,
+ * so entering fullscreen (where the stage gets taller) scales the whole
+ * arrangement uniformly instead of stretching tile boxes and letterboxing
+ * every snapshot inside them.
+ */
+function computeWallCanvas(stageWidth, stageHeight, designAspect) {
+    const sw = Number(stageWidth) || 0;
+    const sh = Number(stageHeight) || 0;
+    let aspect = Number(designAspect);
+    if (!Number.isFinite(aspect) || aspect <= 0) {
+        aspect = (sw > 0 && sh > 0) ? sw / sh : WALL_DEFAULT_ASPECT;
+    }
+    if (sw <= 0 || sh <= 0) {
+        return { width: 0, height: 0, offsetX: 0, offsetY: 0, aspect };
+    }
+    let width = sw;
+    let height = sw / aspect;
+    if (height > sh) {
+        height = sh;
+        width = sh * aspect;
+    }
+    return {
+        width,
+        height,
+        offsetX: (sw - width) / 2,
+        offsetY: (sh - height) / 2,
+        aspect,
+    };
+}
+
+function getWallStageAspect() {
+    const stage = document.getElementById('wall-stage');
+    if (stage && stage.clientWidth > 0 && stage.clientHeight > 0) {
+        return stage.clientWidth / stage.clientHeight;
+    }
+    return WALL_DEFAULT_ASPECT;
+}
+
 /** Snap a moving tile edge to the stage or another tile, within threshold. */
 function snapWallMove(value, size, targets, threshold) {
     let best = value;
@@ -10098,11 +10139,16 @@ function loadWallPreferences() {
                     if (rect) rects[jobId] = rect;
                 });
                 _wallCustomRects = rects;
+                const parsedAspect = Number(parsed.aspect);
+                _wallLayoutAspect = (Number.isFinite(parsedAspect) && parsedAspect > 0)
+                    ? parsedAspect
+                    : getWallStageAspect();
                 _wallLayoutMode = 'custom';
             }
         }
     } catch (e) {
         _wallLayoutMode = 'auto';
+        _wallLayoutAspect = getWallStageAspect();
         _wallCustomRects = {};
     }
 }
@@ -10125,7 +10171,11 @@ function saveWallLayout() {
         Object.keys(_wallCustomRects).forEach((jobId) => {
             rects[jobId] = _wallCustomRects[jobId];
         });
-        localStorage.setItem(WALL_LAYOUT_STORAGE_KEY, JSON.stringify({ mode: 'custom', rects }));
+        localStorage.setItem(WALL_LAYOUT_STORAGE_KEY, JSON.stringify({
+            mode: 'custom',
+            aspect: _wallLayoutAspect,
+            rects,
+        }));
     } catch (e) {
         // See saveWallOptions().
     }
@@ -10581,6 +10631,7 @@ function seedWallCustomRectsFromAuto() {
         height,
         _wallOptions.gap,
     );
+    _wallLayoutAspect = width / height;
     jobs.forEach((job, index) => {
         const rect = rects[index];
         if (!rect) return;
@@ -10609,10 +10660,9 @@ function ensureWallCustomRects(jobs) {
         return true;
     }
 
-    const stage = document.getElementById('wall-stage');
-    const stageAspect = (stage && stage.clientWidth > 0 && stage.clientHeight > 0)
-        ? stage.clientWidth / stage.clientHeight
-        : 16 / 9;
+    const stageAspect = (Number.isFinite(_wallLayoutAspect) && _wallLayoutAspect > 0)
+        ? _wallLayoutAspect
+        : getWallStageAspect();
 
     for (const job of missing) {
         let targetId = null;
@@ -10691,6 +10741,7 @@ function toggleWallEditMode() {
 function resetWallAutoLayout() {
     _wallLayoutMode = 'auto';
     _wallCustomRects = {};
+    _wallLayoutAspect = getWallStageAspect();
     _wallEditing = false;
     _wallSelectedTileId = null;
     cancelWallDrag();
@@ -10784,14 +10835,16 @@ function onWallTilePointerDown(e) {
     e.preventDefault();
     selectWallTile(jobId);
     cancelWallDrag();
+    const canvas = computeWallCanvas(bounds.width, bounds.height, _wallLayoutAspect);
+    if (canvas.width <= 0 || canvas.height <= 0) return;
     _wallDrag = {
         jobId,
         action,
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
-        stageWidth: bounds.width,
-        stageHeight: bounds.height,
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
         orig: { ...rect },
         moved: false,
     };
@@ -10805,8 +10858,8 @@ function onWallTilePointerMove(e) {
     if (!_wallDrag || !_wallEditing) return;
     if (e.pointerId != null && e.pointerId !== _wallDrag.pointerId) return;
     const drag = _wallDrag;
-    const dx = (e.clientX - drag.startX) / drag.stageWidth;
-    const dy = (e.clientY - drag.startY) / drag.stageHeight;
+    const dx = (e.clientX - drag.startX) / drag.canvasWidth;
+    const dy = (e.clientY - drag.startY) / drag.canvasHeight;
     const snapOn = !!_wallOptions.snapGrid;
     const snapStep = WALL_EDIT_SNAP;
 
@@ -10819,8 +10872,8 @@ function onWallTilePointerMove(e) {
             x = Math.round(x / snapStep) * snapStep;
             y = Math.round(y / snapStep) * snapStep;
             const targets = getWallSnapTargets(drag.jobId);
-            x = snapWallMove(x, drag.orig.w, targets.xs, WALL_SNAP_PX / drag.stageWidth);
-            y = snapWallMove(y, drag.orig.h, targets.ys, WALL_SNAP_PX / drag.stageHeight);
+            x = snapWallMove(x, drag.orig.w, targets.xs, WALL_SNAP_PX / drag.canvasWidth);
+            y = snapWallMove(y, drag.orig.h, targets.ys, WALL_SNAP_PX / drag.canvasHeight);
             x = Math.min(1 - drag.orig.w, Math.max(0, x));
             y = Math.min(1 - drag.orig.h, Math.max(0, y));
         }
@@ -10840,11 +10893,11 @@ function onWallTilePointerMove(e) {
             const targets = getWallSnapTargets(drag.jobId);
             w = snapWallResize(
                 drag.orig.x, w, WALL_MIN_RECT, maxW,
-                targets.xs, WALL_SNAP_PX / drag.stageWidth
+                targets.xs, WALL_SNAP_PX / drag.canvasWidth
             );
             h = snapWallResize(
                 drag.orig.y, h, WALL_MIN_RECT, maxH,
-                targets.ys, WALL_SNAP_PX / drag.stageHeight
+                targets.ys, WALL_SNAP_PX / drag.canvasHeight
             );
             w = Math.min(maxW, Math.max(WALL_MIN_RECT, w));
             h = Math.min(maxH, Math.max(WALL_MIN_RECT, h));
@@ -11084,13 +11137,15 @@ function layoutWall() {
 
     if (_wallLayoutMode === 'custom') {
         if (ensureWallCustomRects(jobs)) saveWallLayout();
+        const canvas = computeWallCanvas(width, height, _wallLayoutAspect);
+        if (canvas.width <= 0 || canvas.height <= 0) return;
         jobs.forEach((job) => {
             const tile = _wallTiles.get(job.id);
             const rect = _wallCustomRects[job.id];
             if (!tile || !rect) return;
-            tile.style.transform = `translate(${rect.x * width}px, ${rect.y * height}px)`;
-            tile.style.width = `${rect.w * width}px`;
-            tile.style.height = `${rect.h * height}px`;
+            tile.style.transform = `translate(${canvas.offsetX + rect.x * canvas.width}px, ${canvas.offsetY + rect.y * canvas.height}px)`;
+            tile.style.width = `${rect.w * canvas.width}px`;
+            tile.style.height = `${rect.h * canvas.height}px`;
         });
         return;
     }

@@ -216,6 +216,26 @@ test('invalid aspect ratios fall back to 16:9 instead of NaN geometry', () => {
     });
 });
 
+test('custom layout canvas letterboxes the design proportionally, never stretches it', () => {
+    const computeCanvas = sandbox.computeWallCanvas;
+    const designAspect = 1920 / 810;
+
+    // Wider-than-stage design fills the width and is centred vertically.
+    const tallStage = computeCanvas(1920, 1080, designAspect);
+    assert.ok(near(tallStage.width, 1920) && near(tallStage.height, 810));
+    assert.ok(near(tallStage.offsetX, 0) && near(tallStage.offsetY, 135));
+
+    // Square design on a 16:9 stage fills the height and is centred horizontally.
+    const wideStage = computeCanvas(1920, 1080, 1);
+    assert.ok(near(wideStage.width, 1080) && near(wideStage.height, 1080));
+    assert.ok(near(wideStage.offsetX, 420) && near(wideStage.offsetY, 0));
+
+    // Zero-sized stages produce no canvas instead of NaN geometry.
+    const empty = computeCanvas(0, 1080, designAspect);
+    assert.strictEqual(empty.width, 0);
+    assert.strictEqual(empty.height, 0);
+});
+
 test('/wall routes to the wall view', () => {
     const route = sandbox.parseRoute('/wall');
     assert.strictEqual(route.view, 'wall');

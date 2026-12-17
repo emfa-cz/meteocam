@@ -965,7 +965,9 @@ each job captures a new frame.
   **Display**. The custom arrangement is remembered per browser in
   `localStorage`, and **Auto layout** resets it at any time. Newly selected jobs
   split the largest tile so nothing overlaps; resizing never distorts or crops
-  the snapshot - it stays letterboxed inside its tile.
+  the snapshot - it stays letterboxed inside its tile. Custom layouts scale
+  uniformly when the stage changes shape (for example when entering
+  fullscreen), so tiles keep their proportions instead of developing gaps.
 - **Display options**: **Display** toggles camera labels and snapping, sets the
   auto-refresh interval (5-60 s), and adjusts the gap used by the automatic
   layout.
