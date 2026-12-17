@@ -392,6 +392,20 @@ class DashboardJobResponse(BaseModel):
     captured_at: Optional[str] = None
 
 
+class WallJobResponse(BaseModel):
+    """A job as shown on the camera wall, with its latest snapshot identity.
+
+    Unlike the dashboard listing this is not limited to pinned jobs: the wall
+    shows every job and lets the browser choose which cameras to display.
+    """
+    id: int
+    name: str
+    slug: str
+    status: str
+    capture_id: Optional[int] = None
+    captured_at: Optional[str] = None
+
+
 class CaptureResponse(BaseModel):
     id: int
     job_id: int

@@ -4,6 +4,7 @@ Cover the dashboard "Live Cameras" feature:
   * slug assignment — uniqueness, reserved-path avoidance, rename
   * pinning/unpinning jobs and the max-3 cap (including slot reuse)
   * GET /api/jobs/dashboard — ordering and latest-capture payload
+  * GET /api/jobs/wall — every job plus its newest snapshot, and the /wall SPA route
   * GET /<slug> — serves the newest snapshot as a plain JPEG, requires auth,
     and keeps the SPA routes working
 
@@ -186,12 +187,41 @@ def run(ctx):
         f"dashboard captured_at out of sync: {entry}"
     )
 
+    # ------------------------------------------------------------- camera wall
+    # The wall lists every job, including unpinned ones, with its newest
+    # snapshot identity and updates as new captures arrive. It is protected by
+    # the same API auth as the rest of the API.
+    status, _ = unauth.get("/api/jobs/wall", expect=401)
+    status, wall = client.get("/api/jobs/wall", expect=200)
+    wall_by_id = {job["id"]: job for job in wall}
+    for job_id in (main_job_id, reserved["id"], dup_a["id"], dup_b["id"], unicode_job["id"]):
+        assert job_id in wall_by_id, f"job {job_id} missing from the camera wall listing"
+    assert wall_by_id[main_job_id]["capture_id"] == new_capture_id, (
+        f"wall reports capture {wall_by_id[main_job_id]['capture_id']}, newest is {new_capture_id}"
+    )
+    assert wall_by_id[reserved["id"]]["capture_id"] is None, (
+        f"a job with no snapshots reported one on the wall: {wall_by_id[reserved['id']]}"
+    )
+    assert wall_by_id[main_job_id]["slug"] == slug
+
+    # The wall is sorted by camera name (case-insensitive).
+    names = [job["name"] for job in wall]
+    assert names == sorted(names, key=str.lower), f"wall listing is not sorted by name: {names}"
+
+    status, _ = client.post(f"/api/jobs/{main_job_id}/capture", expect=200)
+    wall_new_capture_id, _ = _newest_capture_on_disk(main_job_id)
+    status, wall = client.get("/api/jobs/wall", expect=200)
+    updated_wall_by_id = {job["id"]: job for job in wall}
+    assert updated_wall_by_id[main_job_id]["capture_id"] == wall_new_capture_id, (
+        f"wall did not pick up the new snapshot: {updated_wall_by_id[main_job_id]}"
+    )
+
     # ------------------------------------------------------------- SPA safety
     # The snapshot route is registered ahead of the SPA catch-all, so the app's
     # own routes must still serve the shell rather than 401 or resolve to a job
     # image. Deliberately checked *without* an API key: the shell is not an
     # authenticated resource, so a key here would mask a regression.
-    for spa_path in ("/jobs", "/storage", "/settings", "/captures", "/timelapses"):
+    for spa_path in ("/jobs", "/storage", "/settings", "/captures", "/timelapses", "/wall"):
         status, body = unauth.request("GET", spa_path, raw=True)
         assert status == 200, f"SPA route {spa_path} broke: {status}"
         assert b"<html" in body.lower(), f"SPA route {spa_path} no longer serves the app shell"

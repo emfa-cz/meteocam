@@ -28,6 +28,7 @@ RESERVED_SLUGS = frozenset({
     "storage",        # SPA view
     "sw.js",
     "timelapses",     # SPA view
+    "wall",           # SPA view (camera wall)
 })
 
 _NON_SLUG_CHARS = re.compile(r"[^a-z0-9]+")

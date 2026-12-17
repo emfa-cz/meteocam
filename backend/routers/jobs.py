@@ -10,7 +10,8 @@ import json
 import logging
 import time
 from ..models import (
-    JobCreate, JobUpdate, JobResponse, DashboardJobResponse, TestUrlRequest, TestUrlResponse,
+    JobCreate, JobUpdate, JobResponse, DashboardJobResponse, WallJobResponse,
+    TestUrlRequest, TestUrlResponse,
     DurationEstimate, MaintenanceResult, MaintenanceCleanup, MaintenanceImport,
 )
 from ..database import get_db, dict_from_row
@@ -372,6 +373,32 @@ async def list_dashboard_jobs():
         """, (MAX_DASHBOARD_JOBS,))
 
         return [DashboardJobResponse(**dict_from_row(row)) for row in cursor.fetchall()]
+
+
+@router.get("/wall", response_model=List[WallJobResponse])
+async def list_wall_jobs():
+    """
+    List every job with its latest snapshot identity for the camera wall.
+
+    The wall shows all cameras (or a browser-selected subset) on one screen and
+    polls this lightweight listing to swap in fresh frames as captures arrive,
+    without shipping full job configuration on every poll.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT j.id, j.name, j.slug, j.status,
+                   c.id AS capture_id, c.captured_at
+            FROM jobs j
+            LEFT JOIN captures c ON c.id = (
+                SELECT c2.id FROM captures c2
+                WHERE c2.job_id = j.id
+                ORDER BY c2.captured_at DESC, c2.id DESC
+                LIMIT 1
+            )
+            ORDER BY j.name COLLATE NOCASE ASC, j.id ASC
+        """)
+        return [WallJobResponse(**dict_from_row(row)) for row in cursor.fetchall()]
 
 
 @router.get("/{job_id}", response_model=JobResponse)

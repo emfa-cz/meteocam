@@ -6431,3 +6431,354 @@ body.auth-unauthenticated .login-screen {
         grid-template-columns: 1fr;
     }
 }
+
+/* =============================================================================
+   Camera Wall: viewport-filling live snapshots for a TV / kiosk screen
+   ============================================================================= */
+
+.homepage-section-links {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+body.wall-view-active {
+    overflow: hidden;
+}
+
+body.wall-view-active .app-container {
+    height: 100vh;
+}
+
+body.wall-view-active .main-content {
+    padding: 0;
+    max-width: none;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+body.wall-view-active #wall-view.view.active {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.wall-shell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    background: var(--bg-color);
+}
+
+.wall-toolbar {
+    position: relative;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 48px;
+    padding: 0.4rem 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-color);
+    z-index: 40;
+}
+
+.wall-toolbar-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    min-width: 0;
+}
+
+.wall-toolbar-title h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.wall-status {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wall-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+}
+
+.wall-camera-count {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+}
+
+.wall-selector-panel {
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    right: 0.75rem;
+    width: min(22rem, calc(100vw - 1.5rem));
+    max-height: min(60vh, 28rem);
+    display: flex;
+    flex-direction: column;
+    background: var(--surface-color);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: var(--shadow-lg);
+    z-index: 60;
+    overflow: hidden;
+}
+
+.wall-selector-panel[hidden] {
+    display: none;
+}
+
+.wall-selector-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.75rem;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.wall-selector-bulk {
+    display: flex;
+    gap: 0.35rem;
+}
+
+.wall-selector-list {
+    overflow-y: auto;
+    padding: 0.25rem;
+}
+
+.wall-selector-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.45rem 0.5rem;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.8rem;
+}
+
+.wall-selector-item:hover {
+    background: var(--surface-hover);
+}
+
+.wall-selector-item input[type="checkbox"] {
+    accent-color: var(--primary-color);
+    flex-shrink: 0;
+}
+
+.wall-selector-name {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wall-selector-meta {
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.wall-selector-empty {
+    padding: 1rem 0.75rem;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+}
+
+.wall-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--bg-color);
+}
+
+.wall-tile {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--surface-color);
+    will-change: transform, width, height;
+}
+
+.wall-tile-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+.wall-tile-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.75rem;
+    color: var(--text-muted);
+    text-align: center;
+    background: var(--surface-color);
+    font-size: 0.78rem;
+}
+
+.wall-tile-placeholder svg {
+    opacity: 0.4;
+}
+
+.wall-tile-label {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.45rem 0.55rem;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
+    color: #fff;
+    pointer-events: none;
+}
+
+.wall-tile-name {
+    font-size: clamp(0.68rem, 1.25vh, 0.9rem);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wall-tile-time {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: clamp(0.58rem, 1.05vh, 0.78rem);
+    color: rgba(255, 255, 255, 0.72);
+    white-space: nowrap;
+}
+
+.wall-tile-updated .wall-tile-image {
+    animation: wallTileRefresh 0.6s ease-out;
+}
+
+@keyframes wallTileRefresh {
+    0% { opacity: 0.45; }
+    100% { opacity: 1; }
+}
+
+.wall-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    padding: 1.5rem;
+    text-align: center;
+    color: var(--text-muted);
+    background: var(--bg-color);
+    z-index: 10;
+}
+
+.wall-empty[hidden] {
+    display: none;
+}
+
+.wall-empty p {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.wall-empty span {
+    font-size: 0.82rem;
+    max-width: 26rem;
+}
+
+/* Fullscreen: the wall owns the whole screen and the toolbar auto-hides so a
+   TV / kiosk only shows camera frames until the pointer or a touch wakes it. */
+#wall-view:fullscreen,
+#wall-view:-webkit-full-screen {
+    width: 100vw;
+    height: 100vh;
+    background: var(--bg-color);
+}
+
+#wall-view:fullscreen .wall-shell,
+#wall-view:-webkit-full-screen .wall-shell {
+    width: 100%;
+    height: 100%;
+    flex: 1;
+}
+
+#wall-view:fullscreen .wall-toolbar,
+#wall-view:-webkit-full-screen .wall-toolbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    opacity: 0;
+    transform: translateY(-100%);
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    box-shadow: var(--shadow-md);
+}
+
+#wall-view:fullscreen .wall-shell.wall-controls-visible .wall-toolbar,
+#wall-view:-webkit-full-screen .wall-shell.wall-controls-visible .wall-toolbar {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+}
+
+@media (max-width: 720px) {
+    .wall-status {
+        display: none;
+    }
+
+    .wall-toolbar {
+        padding: 0.35rem 0.5rem;
+    }
+
+    .wall-toolbar-title h2 {
+        font-size: 0.9rem;
+    }
+
+    .wall-selector-panel {
+        right: 0.5rem;
+    }
+
+    .wall-tile-label {
+        padding: 0.3rem 0.4rem;
+    }
+}

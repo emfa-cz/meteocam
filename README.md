@@ -46,6 +46,7 @@ Typical uses:
 - [Text Overlay and Template Variables](#text-overlay-and-template-variables)
 - [Uploading to YouTube](#uploading-to-youtube)
 - [Live Cameras and Snapshot URLs](#live-cameras-and-snapshot-urls)
+  - [Camera Wall](#camera-wall)
   - [YouTube bot check](#youtube-bot-check)
 - [Importing and Exporting](#importing-and-exporting)
 - [Webhooks and ntfy](#webhooks-and-ntfy)
@@ -125,6 +126,9 @@ Typical uses:
 - A **calendar view** of captures with per-day counts — spot recording gaps at
   a glance and click a day to filter the gallery
 - Pin up to 3 jobs to the dashboard to see their latest snapshot at a glance
+- **Camera Wall** at `/wall`: every camera's newest snapshot on one screen,
+  chosen per browser, auto-refreshing as new frames arrive and sized to fill
+  the viewport without cropping or stretching — built for a TV or kiosk
 - Every job has a stable live snapshot URL (`/<job-slug>`) that serves its
   newest capture as a plain JPEG — embeddable in any page
 - Import/export jobs as archives (ZIP, TAR, GZ, RAR, 7Z) with full metadata
@@ -142,6 +146,7 @@ Typical uses:
 ### Interface
 
 - Password-protected web UI with dark/light mode and six theme presets
+- Fullscreen **Camera Wall** for monitors and TVs
 - Installable as a Progressive Web App (PWA) on mobile and desktop
 - REST API with built-in Swagger UI at `/docs`
 
@@ -939,6 +944,25 @@ Access rules worth knowing:
 - Jobs without snapshots return `404`; slugs never collide with the app's own
   routes (a job named "Storage" becomes `/storage-2`)
 
+### Camera Wall
+
+Open **Wall** in the navigation bar (or go to `/wall`) to show many cameras at
+once — all jobs are shown by default, and snapshots refresh automatically as
+each job captures a new frame.
+
+- **Choose cameras**: click **Cameras** in the toolbar to tick the cameras to
+  display, or use **All** / **None**. The selection is remembered per browser
+  via `localStorage`, and newly created jobs join the wall automatically while
+  every camera is selected.
+- **No cropping or stretching**: each snapshot keeps its own aspect ratio and
+  the layout picks the row arrangement that fills the screen best, centred
+  with dark margins if the frames don't exactly fit.
+- **TV / kiosk mode**: click **Fullscreen** (or use the browser's F11) for a
+  chromeless wall. With the **Fullscreen** button the toolbar auto-hides and
+  reappears when you move the mouse or touch the screen; press `Esc` to exit.
+  A tile keeps showing the previous frame until its next snapshot has loaded,
+  so refreshes do not flicker.
+
 ---
 
 ## Importing and Exporting
@@ -1227,6 +1251,16 @@ curl -X PATCH http://localhost:8080/api/jobs/1 \
 
 curl http://localhost:8080/api/jobs/dashboard -H "X-API-Key: YOUR_KEY"
 ```
+
+**List every job with its latest snapshot identity for the Camera Wall**
+
+```bash
+curl http://localhost:8080/api/jobs/wall -H "X-API-Key: YOUR_KEY"
+```
+
+Returns each job sorted by name (`id`, `name`, `slug`, `status`, `capture_id`,
+`captured_at`); `capture_id` and `captured_at` are `null` until the job has a
+snapshot. The browser uses those fields to fetch only the changed frame.
 
 **Fetch a job's latest snapshot as a plain JPEG**
 

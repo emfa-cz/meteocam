@@ -964,6 +964,7 @@ function stopAllPolling() {
     }
     if (typeof stopEventPolling === 'function') stopEventPolling();
     if (typeof stopHomepagePoll === 'function') stopHomepagePoll();
+    if (typeof stopWallPoll === 'function') stopWallPoll();
 }
 
 function handleSessionExpired() {
@@ -1069,12 +1070,12 @@ async function changePassword(button) {
 
 // Navigation & Routing
 const _routeMap = {
-    '/': 'homepage', '/jobs': 'jobs', '/timelapses': 'videos',
+    '/': 'homepage', '/jobs': 'jobs', '/timelapses': 'videos', '/wall': 'wall',
     '/captures': 'captures', '/storage': 'storage', '/settings': 'settings',
 };
 const _viewToPath = {
-    'homepage': '/', 'jobs': '/jobs', 'videos': '/timelapses', 'captures': '/captures',
-    'storage': '/storage', 'settings': '/settings',
+    'homepage': '/', 'jobs': '/jobs', 'videos': '/timelapses', 'wall': '/wall',
+    'captures': '/captures', 'storage': '/storage', 'settings': '/settings',
     'job-detail': '/jobs', 'video-detail': '/timelapses',
 };
 
@@ -1153,6 +1154,8 @@ function switchView(view, pushState = true) {
     }
     // Clean up homepage polling when leaving
     if (view !== 'homepage') stopHomepagePoll();
+    // Clean up camera wall polling / fullscreen when leaving
+    if (view !== 'wall') stopWall();
     
     // Update navigation highlights (Jobs active for job-detail, Timelapses for video-detail, none for homepage)
     const navView = (view === 'job-detail') ? 'jobs' : (view === 'video-detail') ? 'videos' : view;
@@ -1168,6 +1171,7 @@ function switchView(view, pushState = true) {
     // Lock page scroll when a detail view is active (sidebar stays static, only config scrolls)
     const isDetail = (view === 'job-detail' || view === 'video-detail');
     document.body.classList.toggle('detail-view-active', isDetail);
+    document.body.classList.toggle('wall-view-active', view === 'wall');
     
     currentView = view;
     
@@ -1183,6 +1187,7 @@ function switchView(view, pushState = true) {
     if (view === 'storage') loadStorage();
     if (view === 'settings') loadSettings();
     if (view === 'captures') loadCaptures();
+    if (view === 'wall') loadWall();
 }
 
 // Jobs
@@ -9785,6 +9790,710 @@ async function refreshDashboardViews() {
 }
 
 
+// ===== Camera Wall =====
+//
+// A viewport-filling mosaic of every selected camera's newest snapshot. The
+// snapshots are never cropped or stretched: computeWallLayout() sizes each tile
+// to the image's own aspect ratio and finds the row breaks that use the most of
+// the available screen. The listing is polled so a tile swaps in a new frame as
+// soon as its job captures one, which makes the view usable as a TV/kiosk page.
+const WALL_STORAGE_KEY = 'meteocamWallSelectedJobIds';
+const WALL_POLL_MS = 5000;
+const WALL_GAP = 4;
+const WALL_DEFAULT_ASPECT = 16 / 9;
+const WALL_CONTROLS_HIDE_MS = 4000;
+
+let _wallJobs = [];
+let _wallSelectedIds = null; // null means "all jobs", including jobs added later
+let _wallSelectionLoaded = false;
+let _wallPollTimer = null;
+let _wallLayoutFrame = null;
+let _wallResizeObserver = null;
+let _wallTiles = new Map();
+let _wallAspects = new Map();
+let _wallSelectorSignature = null;
+let _wallSelectorOpen = false;
+let _wallControlsHideTimer = null;
+let _wallListenersAttached = false;
+
+/**
+ * Lay out images in a viewport without cropping or stretching them.
+ *
+ * Images are kept in their given order and grouped into rows. A row is
+ * justified to the full available width, so its height follows from the sum of
+ * its aspect ratios. The returned partition is the one whose images cover the
+ * most screen area; if the ideal rows overflow, the whole block is scaled down
+ * uniformly and centred.
+ *
+ * Returns one { x, y, width, height } rectangle per aspect ratio, in the same
+ * order. Pure function (no DOM) so the layout can be unit-tested.
+ */
+function computeWallLayout(aspects, width, height, gap = 0) {
+    const W = Number(width) || 0;
+    const H = Number(height) || 0;
+    const g = Math.max(0, Number(gap) || 0);
+    const n = Array.isArray(aspects) ? aspects.length : 0;
+    if (!n || W <= 0 || H <= 0) return [];
+
+    const ratios = aspects.map(a => (Number.isFinite(a) && a > 0) ? a : WALL_DEFAULT_ASPECT);
+
+    function evaluate(ranges) {
+        const rowInfo = [];
+        let totalHeight = 0;
+        let contentArea = 0;
+
+        for (const [start, end] of ranges) {
+            let sum = 0;
+            for (let i = start; i < end; i++) sum += ratios[i];
+            const count = end - start;
+            const availableWidth = Math.max(0, W - Math.max(0, count - 1) * g);
+            const rowHeight = sum > 0 ? availableWidth / sum : 0;
+            rowInfo.push({ start, end, height: rowHeight });
+            totalHeight += rowHeight;
+            // Sum of the tiles in this row: each tile is ratio * rowHeight wide
+            // and rowHeight tall, so the row covers availableWidth * rowHeight.
+            contentArea += availableWidth * rowHeight;
+        }
+        totalHeight += Math.max(0, ranges.length - 1) * g;
+        if (totalHeight <= 0) return null;
+
+        const scale = Math.min(1, H / totalHeight);
+        return {
+            ranges,
+            rowInfo,
+            totalHeight,
+            scale,
+            score: contentArea * scale * scale,
+        };
+    }
+
+    let best = null;
+    const SCORE_TIE_EPS = 1e-3; // relative: 0.1% area is visually identical
+    const consider = (ranges) => {
+        const candidate = evaluate(ranges);
+        if (!candidate) return;
+        if (!best) {
+            best = candidate;
+            return;
+        }
+        const diff = candidate.score - best.score;
+        const tolerance = Math.max(candidate.score, best.score) * SCORE_TIE_EPS;
+        if (diff > tolerance) {
+            best = candidate;
+            return;
+        }
+        // Near-equal-area partitions (e.g. two identical landscape cameras on
+        // a 16:9 screen side-by-side vs stacked) look better without shrinking
+        // the block, so prefer the one that fills the screen at a larger scale.
+        if (Math.abs(diff) <= tolerance && candidate.scale > best.scale + 1e-9) {
+            best = candidate;
+        }
+    };
+
+    if (n <= 14) {
+        // Exhaustive over every contiguous row partition: 2^(n-1) at most,
+        // which is small for the handful of cameras a wall normally shows.
+        const ranges = [];
+        const walk = (start) => {
+            if (start === n) {
+                consider(ranges.map(range => range.slice()));
+                return;
+            }
+            for (let end = start + 1; end <= n; end++) {
+                ranges.push([start, end]);
+                walk(end);
+                ranges.pop();
+            }
+        };
+        walk(0);
+    } else {
+        // For many cameras, try each plausible row count and pick the best
+        // partition for that count with a small dynamic program (rows close to
+        // an even share of the height). Still polynomial, unlike enumerating
+        // every partition.
+        const prefix = [0];
+        for (let i = 0; i < n; i++) prefix.push(prefix[i] + ratios[i]);
+        const maxRows = Math.min(n, 24);
+
+        for (let rowCount = 1; rowCount <= maxRows; rowCount++) {
+            const target = Math.max(1e-6, (H - (rowCount - 1) * g) / rowCount);
+            const dp = Array.from({ length: rowCount + 1 }, () => new Array(n + 1).fill(Infinity));
+            const parent = Array.from({ length: rowCount + 1 }, () => new Array(n + 1).fill(-1));
+            dp[0][0] = 0;
+
+            for (let row = 1; row <= rowCount; row++) {
+                for (let end = row; end <= n; end++) {
+                    for (let start = row - 1; start < end; start++) {
+                        if (!Number.isFinite(dp[row - 1][start])) continue;
+                        const sum = prefix[end] - prefix[start];
+                        if (sum <= 0) continue;
+                        const availableWidth = Math.max(0, W - Math.max(0, end - start - 1) * g);
+                        const rowHeight = availableWidth / sum;
+                        const cost = dp[row - 1][start] + (rowHeight - target) ** 2;
+                        if (cost < dp[row][end]) {
+                            dp[row][end] = cost;
+                            parent[row][end] = start;
+                        }
+                    }
+                }
+            }
+
+            if (Number.isFinite(dp[rowCount][n])) {
+                const ranges = [];
+                let end = n;
+                for (let row = rowCount; row >= 1; row--) {
+                    const start = parent[row][end];
+                    ranges.unshift([start, end]);
+                    end = start;
+                }
+                consider(ranges);
+            }
+        }
+    }
+
+    if (!best) return [];
+
+    const scaledGap = g * best.scale;
+    const blockWidth = W * best.scale;
+    const blockHeight = best.totalHeight * best.scale;
+    const left = Math.max(0, (W - blockWidth) / 2);
+    const top = Math.max(0, (H - blockHeight) / 2);
+    const rects = new Array(n);
+    let y = top;
+
+    for (let row = 0; row < best.ranges.length; row++) {
+        const { start, end, height } = best.rowInfo[row];
+        const rowHeight = height * best.scale;
+        let x = left;
+        for (let i = start; i < end; i++) {
+            const tileWidth = ratios[i] * rowHeight;
+            rects[i] = { x, y, width: tileWidth, height: rowHeight };
+            x += tileWidth + scaledGap;
+        }
+        y += rowHeight + scaledGap;
+    }
+
+    return rects;
+}
+
+function loadWallSelection() {
+    if (_wallSelectionLoaded) return;
+    _wallSelectionLoaded = true;
+    try {
+        const raw = localStorage.getItem(WALL_STORAGE_KEY);
+        if (raw == null) {
+            _wallSelectedIds = null; // no preference yet: show everything
+            return;
+        }
+        const parsed = JSON.parse(raw);
+        _wallSelectedIds = Array.isArray(parsed)
+            ? new Set(parsed.map(Number).filter(Number.isFinite))
+            : null;
+    } catch (e) {
+        _wallSelectedIds = null;
+    }
+}
+
+function saveWallSelection() {
+    try {
+        if (_wallSelectedIds === null) localStorage.removeItem(WALL_STORAGE_KEY);
+        else localStorage.setItem(WALL_STORAGE_KEY, JSON.stringify([..._wallSelectedIds]));
+    } catch (e) {
+        // A browser that blocks localStorage still gets a working wall, just
+        // without remembering the selection between visits.
+    }
+}
+
+function isWallJobSelected(jobId) {
+    return _wallSelectedIds === null || _wallSelectedIds.has(jobId);
+}
+
+function getSelectedWallJobs() {
+    return _wallJobs.filter(job => isWallJobSelected(job.id));
+}
+
+async function loadWall() {
+    loadWallSelection();
+    attachWallListeners();
+    setupWallResizeObserver();
+    startWallPoll();
+    await refreshWall();
+}
+
+async function refreshWall() {
+    try {
+        const jobs = await apiRequest('/jobs/wall', { query: { _: Date.now() } });
+        if (currentView !== 'wall') return;
+        _wallJobs = Array.isArray(jobs) ? jobs : [];
+
+        const knownIds = new Set(_wallJobs.map(job => job.id));
+        for (const jobId of [..._wallAspects.keys()]) {
+            if (!knownIds.has(jobId)) _wallAspects.delete(jobId);
+        }
+
+        renderWallSelector();
+        syncWallTiles();
+        updateWallToolbar();
+    } catch (e) {
+        // Keep the last rendered frames on a transient poll failure; a kiosk
+        // should not blank the wall because one request timed out.
+    }
+}
+
+function startWallPoll() {
+    stopWallPoll();
+    _wallPollTimer = setInterval(() => {
+        if (currentView !== 'wall') {
+            stopWallPoll();
+            return;
+        }
+        refreshWall();
+    }, WALL_POLL_MS);
+}
+
+function stopWallPoll() {
+    if (_wallPollTimer) {
+        clearInterval(_wallPollTimer);
+        _wallPollTimer = null;
+    }
+}
+
+function stopWall() {
+    stopWallPoll();
+    closeWallSelector();
+
+    if (_wallLayoutFrame != null) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(_wallLayoutFrame);
+        else clearTimeout(_wallLayoutFrame);
+        _wallLayoutFrame = null;
+    }
+
+    if (_wallControlsHideTimer) {
+        clearTimeout(_wallControlsHideTimer);
+        _wallControlsHideTimer = null;
+    }
+
+    const shell = document.getElementById('wall-shell');
+    if (shell) shell.classList.remove('wall-controls-visible');
+
+    if (document.fullscreenElement && document.exitFullscreen) {
+        const view = document.getElementById('wall-view');
+        if (view && (document.fullscreenElement === view || view.contains(document.fullscreenElement))) {
+            document.exitFullscreen().catch(() => {});
+        }
+    }
+    updateWallFullscreenButton();
+}
+
+function attachWallListeners() {
+    if (_wallListenersAttached) return;
+    _wallListenersAttached = true;
+
+    window.addEventListener('resize', () => {
+        if (currentView === 'wall') scheduleWallLayout();
+    });
+    document.addEventListener('fullscreenchange', onWallFullscreenChange);
+    document.addEventListener('mousemove', onWallFullscreenActivity);
+    document.addEventListener('touchstart', onWallFullscreenActivity, { passive: true });
+    document.addEventListener('click', (e) => {
+        if (!_wallSelectorOpen) return;
+        const panel = document.getElementById('wall-selector-panel');
+        const button = document.getElementById('wall-selector-btn');
+        if (panel && !panel.contains(e.target) && button && !button.contains(e.target)) {
+            closeWallSelector();
+        }
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && _wallSelectorOpen) closeWallSelector();
+    });
+}
+
+function setupWallResizeObserver() {
+    if (typeof ResizeObserver === 'undefined' || _wallResizeObserver) return;
+    const stage = document.getElementById('wall-stage');
+    if (!stage) return;
+    _wallResizeObserver = new ResizeObserver(() => scheduleWallLayout());
+    _wallResizeObserver.observe(stage);
+}
+
+function isWallFullscreenActive() {
+    const view = document.getElementById('wall-view');
+    if (!view) return false;
+    return document.fullscreenElement === view
+        || (document.fullscreenElement && view.contains(document.fullscreenElement));
+}
+
+function showWallControlsTemporarily() {
+    if (!isWallFullscreenActive()) return;
+    const shell = document.getElementById('wall-shell');
+    if (!shell) return;
+
+    shell.classList.add('wall-controls-visible');
+    if (_wallControlsHideTimer) clearTimeout(_wallControlsHideTimer);
+    _wallControlsHideTimer = setTimeout(() => {
+        _wallControlsHideTimer = null;
+        if (!_wallSelectorOpen) shell.classList.remove('wall-controls-visible');
+    }, WALL_CONTROLS_HIDE_MS);
+}
+
+function onWallFullscreenActivity() {
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function onWallFullscreenChange() {
+    const active = isWallFullscreenActive();
+    const shell = document.getElementById('wall-shell');
+
+    if (shell) shell.classList.toggle('wall-controls-visible', active);
+    if (active) {
+        showWallControlsTemporarily();
+    } else {
+        if (_wallControlsHideTimer) {
+            clearTimeout(_wallControlsHideTimer);
+            _wallControlsHideTimer = null;
+        }
+        if (shell) shell.classList.remove('wall-controls-visible');
+        closeWallSelector();
+    }
+
+    updateWallFullscreenButton();
+    scheduleWallLayout();
+    setTimeout(scheduleWallLayout, 300);
+}
+
+async function toggleWallFullscreen() {
+    const view = document.getElementById('wall-view');
+    if (!view) return;
+
+    try {
+        if (document.fullscreenElement) {
+            if (document.exitFullscreen) await document.exitFullscreen();
+        } else if (view.requestFullscreen) {
+            await view.requestFullscreen();
+        } else {
+            showNotification('Fullscreen is not supported by this browser', 'error');
+        }
+    } catch (e) {
+        showNotification('Could not enter fullscreen', 'error');
+    }
+}
+
+function updateWallFullscreenButton() {
+    const button = document.getElementById('wall-fullscreen-btn');
+    if (!button) return;
+    button.textContent = isWallFullscreenActive() ? 'Exit Fullscreen' : 'Fullscreen';
+}
+
+function openWallSelector() {
+    const panel = document.getElementById('wall-selector-panel');
+    const button = document.getElementById('wall-selector-btn');
+    if (!panel || !button) return;
+    _wallSelectorOpen = true;
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    renderWallSelector();
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function closeWallSelector() {
+    const panel = document.getElementById('wall-selector-panel');
+    const button = document.getElementById('wall-selector-btn');
+    if (panel) panel.hidden = true;
+    if (button) button.setAttribute('aria-expanded', 'false');
+    _wallSelectorOpen = false;
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function toggleWallSelector() {
+    if (_wallSelectorOpen) closeWallSelector();
+    else openWallSelector();
+}
+
+function renderWallSelector(force = false) {
+    const list = document.getElementById('wall-selector-list');
+    if (!list) return;
+
+    const signature = _wallJobs
+        .map(job => `${job.id}:${job.name}:${job.status}:${job.capture_id != null ? 1 : 0}`)
+        .join('|');
+    if (!force && signature === _wallSelectorSignature) return;
+    _wallSelectorSignature = signature;
+
+    if (!_wallJobs.length) {
+        list.innerHTML = '<div class="wall-selector-empty">No cameras configured yet</div>';
+        return;
+    }
+
+    list.innerHTML = _wallJobs.map(job => {
+        const meta = job.capture_id != null ? 'Ready' : 'No snapshot';
+        return `<label class="wall-selector-item">
+            <input type="checkbox" ${isWallJobSelected(job.id) ? 'checked' : ''} onchange="toggleWallJob(${job.id}, this.checked)">
+            <span class="wall-selector-name">${escapeHtml(job.name)}</span>
+            <span class="wall-selector-meta">${meta}</span>
+        </label>`;
+    }).join('');
+}
+
+function toggleWallJob(jobId, checked) {
+    loadWallSelection();
+    if (_wallSelectedIds === null) {
+        _wallSelectedIds = new Set(_wallJobs.map(job => job.id));
+    }
+
+    if (checked) _wallSelectedIds.add(jobId);
+    else _wallSelectedIds.delete(jobId);
+
+    // Selecting every current job returns to "all" mode, so cameras created
+    // later appear automatically instead of being silently left out.
+    if (_wallJobs.length && _wallJobs.every(job => _wallSelectedIds.has(job.id))) {
+        _wallSelectedIds = null;
+    }
+
+    saveWallSelection();
+    syncWallTiles();
+    updateWallToolbar();
+}
+
+function selectAllWallJobs() {
+    _wallSelectedIds = null;
+    saveWallSelection();
+    renderWallSelector(true);
+    syncWallTiles();
+    updateWallToolbar();
+}
+
+function selectNoWallJobs() {
+    _wallSelectedIds = new Set();
+    saveWallSelection();
+    renderWallSelector(true);
+    syncWallTiles();
+    updateWallToolbar();
+}
+
+function updateWallToolbar() {
+    const selected = getSelectedWallJobs();
+    const count = document.getElementById('wall-camera-count');
+    if (count) count.textContent = `${selected.length}/${_wallJobs.length}`;
+
+    const status = document.getElementById('wall-status');
+    if (status) {
+        status.textContent = _wallJobs.length
+            ? `Showing ${selected.length} of ${_wallJobs.length} cameras · auto-refresh every ${WALL_POLL_MS / 1000} s`
+            : 'No cameras configured';
+    }
+}
+
+function createWallTile() {
+    const tile = document.createElement('div');
+    tile.className = 'wall-tile';
+    tile.innerHTML = `
+        <div class="wall-tile-placeholder">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
+            </svg>
+            <span class="wall-tile-placeholder-text">No snapshot yet</span>
+        </div>
+        <img class="wall-tile-image" alt="" decoding="async" style="display:none" onload="onWallImageLoad(this)" onerror="onWallImageError(this)">
+        <div class="wall-tile-label">
+            <span class="wall-tile-name"></span>
+            <span class="wall-tile-time"></span>
+        </div>`;
+    return tile;
+}
+
+function syncWallTiles() {
+    const stage = document.getElementById('wall-stage');
+    if (!stage) return;
+
+    const selected = getSelectedWallJobs();
+    const selectedIds = new Set(selected.map(job => job.id));
+
+    for (const [jobId, tile] of [..._wallTiles.entries()]) {
+        if (!selectedIds.has(jobId)) {
+            tile.remove();
+            _wallTiles.delete(jobId);
+        }
+    }
+
+    selected.forEach(job => {
+        let tile = _wallTiles.get(job.id);
+        if (!tile) {
+            tile = createWallTile();
+            _wallTiles.set(job.id, tile);
+        }
+        // Appending in listing order keeps tiles stable when the selection
+        // changes without rebuilding (and re-downloading) the whole wall.
+        stage.appendChild(tile);
+        updateWallTile(tile, job);
+    });
+
+    const empty = document.getElementById('wall-empty');
+    if (empty) {
+        const showEmpty = selected.length === 0;
+        empty.hidden = !showEmpty;
+        if (showEmpty) {
+            const title = document.getElementById('wall-empty-title');
+            const text = document.getElementById('wall-empty-text');
+            const button = document.getElementById('wall-empty-btn');
+            if (_wallJobs.length) {
+                if (title) title.textContent = 'No cameras selected';
+                if (text) text.textContent = 'Choose which cameras to show on the wall.';
+                if (button) button.textContent = 'Choose cameras';
+            } else {
+                if (title) title.textContent = 'No cameras configured';
+                if (text) text.textContent = 'Create a capture job to put its live snapshot on the wall.';
+                if (button) button.textContent = 'Go to Jobs';
+            }
+        }
+    }
+
+    scheduleWallLayout();
+}
+
+function updateWallTile(tile, job) {
+    tile.dataset.jobId = String(job.id);
+
+    const name = tile.querySelector('.wall-tile-name');
+    const time = tile.querySelector('.wall-tile-time');
+    const image = tile.querySelector('.wall-tile-image');
+    const placeholder = tile.querySelector('.wall-tile-placeholder');
+    const placeholderText = tile.querySelector('.wall-tile-placeholder-text');
+    if (name) name.textContent = job.name || 'Camera';
+    if (time) time.textContent = job.capture_id != null ? formatDateTime(job.captured_at) : '';
+
+    const captureId = job.capture_id != null ? Number(job.capture_id) : null;
+    const currentId = tile.dataset.captureId ? Number(tile.dataset.captureId) : null;
+
+    if (captureId === null) {
+        if (currentId !== null) {
+            tile.dataset.captureId = '';
+            tile.dataset.loadingCaptureId = '';
+            tile.dataset.imageReady = '';
+            image.removeAttribute('src');
+            image.style.display = 'none';
+        }
+        if (placeholder) placeholder.style.display = '';
+        if (placeholderText) placeholderText.textContent = 'Waiting for first snapshot';
+        return;
+    }
+
+    if (currentId === captureId) return;
+
+    const hadImage = tile.dataset.imageReady === '1' && image.getAttribute('src');
+    const url = `${API_BASE}/captures/${captureId}/image?v=${captureId}`;
+
+    if (!hadImage) {
+        tile.dataset.captureId = String(captureId);
+        tile.dataset.imageReady = '';
+        if (placeholderText) placeholderText.textContent = 'Loading snapshot…';
+        image.src = url;
+        return;
+    }
+
+    // A new frame arrived: preload it before swapping, so a slow or failed
+    // fetch never replaces the currently visible snapshot with a blank tile.
+    // captureId only commits once the loader succeeds, which also gives a
+    // failed fetch another chance on the next poll.
+    if (tile.dataset.loadingCaptureId === String(captureId)) return;
+    tile.dataset.loadingCaptureId = String(captureId);
+    const loader = new Image();
+    loader.onload = () => {
+        if (tile.dataset.loadingCaptureId !== String(captureId)) return;
+        tile.dataset.loadingCaptureId = '';
+        tile.dataset.captureId = String(captureId);
+        const aspect = loader.naturalWidth / loader.naturalHeight;
+        if (Number.isFinite(aspect) && aspect > 0) {
+            _wallAspects.set(job.id, aspect);
+            scheduleWallLayout();
+        }
+        image.src = url;
+    };
+    loader.onerror = () => {
+        if (tile.dataset.loadingCaptureId === String(captureId)) {
+            tile.dataset.loadingCaptureId = '';
+        }
+    };
+    loader.src = url;
+}
+
+function onWallImageLoad(image) {
+    const tile = image.closest('.wall-tile');
+    if (!tile) return;
+
+    const jobId = Number(tile.dataset.jobId);
+    const aspect = image.naturalWidth / image.naturalHeight;
+    if (Number.isFinite(aspect) && aspect > 0) {
+        _wallAspects.set(jobId, aspect);
+    }
+
+    tile.dataset.imageReady = '1';
+    image.style.display = '';
+    const placeholder = tile.querySelector('.wall-tile-placeholder');
+    if (placeholder) placeholder.style.display = 'none';
+
+    tile.classList.add('wall-tile-updated');
+    setTimeout(() => tile.classList.remove('wall-tile-updated'), 700);
+    scheduleWallLayout();
+}
+
+function onWallImageError(image) {
+    const tile = image.closest('.wall-tile');
+    if (!tile) return;
+
+    // A preloaded frame that fails to load never touches this <img>, so the
+    // previous snapshot stays visible. Reaching here means the visible frame
+    // itself failed: show the placeholder and clear the identity so the next
+    // poll retries the same capture.
+    image.style.display = 'none';
+    tile.dataset.imageReady = '';
+    tile.dataset.captureId = '';
+    tile.dataset.loadingCaptureId = '';
+    const placeholder = tile.querySelector('.wall-tile-placeholder');
+    const placeholderText = tile.querySelector('.wall-tile-placeholder-text');
+    if (placeholder) placeholder.style.display = '';
+    if (placeholderText) placeholderText.textContent = 'Snapshot unavailable';
+}
+
+function handleWallEmptyAction() {
+    if (!_wallJobs.length) navigateTo('/jobs');
+    else openWallSelector();
+}
+
+function scheduleWallLayout() {
+    if (currentView !== 'wall' || _wallLayoutFrame != null) return;
+    const run = () => {
+        _wallLayoutFrame = null;
+        layoutWall();
+    };
+    if (typeof requestAnimationFrame === 'function') _wallLayoutFrame = requestAnimationFrame(run);
+    else _wallLayoutFrame = setTimeout(run, 16);
+}
+
+function layoutWall() {
+    const stage = document.getElementById('wall-stage');
+    if (!stage || currentView !== 'wall') return;
+
+    const jobs = getSelectedWallJobs();
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
+    if (!jobs.length || width <= 0 || height <= 0) return;
+
+    const rects = computeWallLayout(
+        jobs.map(job => _wallAspects.get(job.id) || WALL_DEFAULT_ASPECT),
+        width,
+        height,
+        WALL_GAP,
+    );
+
+    jobs.forEach((job, index) => {
+        const tile = _wallTiles.get(job.id);
+        const rect = rects[index];
+        if (!tile || !rect) return;
+        tile.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
+        tile.style.width = `${rect.width}px`;
+        tile.style.height = `${rect.height}px`;
+    });
+}
 
 
 // ===== Capture Comparison =====

@@ -56,6 +56,7 @@
             <div class="nav-links">
                 <a href="/jobs" data-view="jobs" class="nav-link active">Jobs</a>
                 <a href="/timelapses" data-view="videos" class="nav-link">Timelapses</a>
+                <a href="/wall" data-view="wall" class="nav-link" title="Live camera wall">Wall</a>
                 <a href="/captures" data-view="captures" class="nav-link">Captures</a>
                 <a href="/storage" data-view="storage" class="nav-link">Storage</a>
                 <a href="/settings" data-view="settings" class="nav-link">Settings</a>
@@ -113,7 +114,10 @@
                     <div class="homepage-section" id="homepage-dashboard-section">
                         <div class="homepage-section-header">
                             <h3>Live Cameras</h3>
-                            <a href="/jobs" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/jobs')">Manage →</a>
+                            <span class="homepage-section-links">
+                                <a href="/wall" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/wall')">Camera Wall →</a>
+                                <a href="/jobs" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/jobs')">Manage →</a>
+                            </span>
                         </div>
                         <div class="homepage-dashboard" id="homepage-dashboard"></div>
                     </div>
@@ -136,6 +140,40 @@
                             <a href="/timelapses" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/timelapses')">View All →</a>
                         </div>
                         <div class="homepage-grid" id="homepage-videos"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Camera Wall View -->
+            <div id="wall-view" class="view">
+                <div class="wall-shell" id="wall-shell">
+                    <div class="wall-toolbar" id="wall-toolbar">
+                        <div class="wall-toolbar-title">
+                            <h2>Camera Wall</h2>
+                            <span class="wall-status" id="wall-status"></span>
+                        </div>
+                        <div class="wall-toolbar-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" id="wall-selector-btn" onclick="toggleWallSelector()" aria-haspopup="true" aria-expanded="false">
+                                Cameras <span class="wall-camera-count" id="wall-camera-count">0</span>
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="wall-fullscreen-btn" onclick="toggleWallFullscreen()">Fullscreen</button>
+                        </div>
+                        <div class="wall-selector-panel" id="wall-selector-panel" hidden>
+                            <div class="wall-selector-header">
+                                <span>Cameras to show</span>
+                                <div class="wall-selector-bulk">
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="selectAllWallJobs()">All</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="selectNoWallJobs()">None</button>
+                                </div>
+                            </div>
+                            <div class="wall-selector-list" id="wall-selector-list"></div>
+                        </div>
+                    </div>
+                    <div class="wall-stage" id="wall-stage"></div>
+                    <div class="wall-empty" id="wall-empty" hidden>
+                        <p id="wall-empty-title">No cameras selected</p>
+                        <span id="wall-empty-text">Choose which cameras to show on the wall.</span>
+                        <button type="button" class="btn btn-accent btn-sm" id="wall-empty-btn" onclick="handleWallEmptyAction()">Choose cameras</button>
                     </div>
                 </div>
             </div>
