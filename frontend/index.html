@@ -110,7 +110,16 @@
             <!-- Homepage View -->
             <div id="homepage-view" class="view active">
                 <div class="homepage">
-                    <div class="homepage-stats" id="homepage-stats"></div>
+                    <div class="view-header homepage-header">
+                        <h2>Dashboard</h2>
+                        <div class="homepage-header-actions">
+                            <button class="btn btn-secondary btn-sm" onclick="navigateTo('/timelapses'); setTimeout(() => showProcessVideoModal(), 300)">Build Timelapse</button>
+                            <button class="btn btn-accent btn-sm" onclick="showCreateJobModal()">+ New Job</button>
+                        </div>
+                    </div>
+
+                    <div class="dashboard-alerts" id="homepage-alerts" hidden></div>
+
                     <div class="homepage-section" id="homepage-dashboard-section">
                         <div class="homepage-section-header">
                             <h3>Live Cameras</h3>
@@ -121,25 +130,49 @@
                         </div>
                         <div class="homepage-dashboard" id="homepage-dashboard"></div>
                     </div>
-                    <div class="homepage-section">
-                        <div class="homepage-section-header">
-                            <h3>Spotlight</h3>
+
+                    <div class="homepage-stats" id="homepage-stats"></div>
+
+                    <div class="dashboard-columns">
+                        <div class="dashboard-main">
+                            <div class="homepage-section" id="homepage-builds-section" hidden>
+                                <div class="homepage-section-header">
+                                    <h3>Builds</h3>
+                                    <a href="/timelapses" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/timelapses')">Timelapses →</a>
+                                </div>
+                                <div class="dashboard-builds" id="homepage-builds"></div>
+                            </div>
+                            <div class="homepage-section">
+                                <div class="homepage-section-header">
+                                    <h3>Recent Timelapses</h3>
+                                    <a href="/timelapses" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/timelapses')">View All →</a>
+                                </div>
+                                <div class="homepage-grid" id="homepage-videos"></div>
+                            </div>
+                            <div class="homepage-section">
+                                <div class="homepage-section-header">
+                                    <h3>Recent Captures</h3>
+                                    <a href="/captures" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/captures')">View All →</a>
+                                </div>
+                                <div class="homepage-grid" id="homepage-captures"></div>
+                            </div>
                         </div>
-                        <div class="homepage-spotlight" id="homepage-spotlight"></div>
-                    </div>
-                    <div class="homepage-section">
-                        <div class="homepage-section-header">
-                            <h3>Recent Captures</h3>
-                            <a href="/captures" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/captures')">View All →</a>
-                        </div>
-                        <div class="homepage-grid" id="homepage-captures"></div>
-                    </div>
-                    <div class="homepage-section">
-                        <div class="homepage-section-header">
-                            <h3>Recent Timelapses</h3>
-                            <a href="/timelapses" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/timelapses')">View All →</a>
-                        </div>
-                        <div class="homepage-grid" id="homepage-videos"></div>
+                        <aside class="dashboard-side">
+                            <div class="homepage-section">
+                                <div class="homepage-section-header">
+                                    <h3>Jobs</h3>
+                                    <a href="/jobs" class="homepage-view-all" onclick="event.preventDefault(); navigateTo('/jobs')">View All →</a>
+                                </div>
+                                <div class="dashboard-jobs" id="homepage-jobs"></div>
+                            </div>
+                            <div class="homepage-section">
+                                <div class="homepage-section-header">
+                                    <h3>Activity</h3>
+                                    <button type="button" class="homepage-view-all dashboard-link-btn" onclick="toggleEventPanel()">Event log</button>
+                                </div>
+                                <div class="dashboard-events" id="homepage-events"></div>
+                            </div>
+                        </aside>
                     </div>
                 </div>
             </div>

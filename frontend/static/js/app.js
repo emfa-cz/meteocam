@@ -9326,34 +9326,44 @@ async function viewJobTimelapses(jobId) {
 
 
 
-// ===== Homepage =====
+// ===== Homepage (dashboard) =====
 let _homepagePollInterval = null;
-let _homepageKnownCaptureIds = new Set();
-let _homepageKnownVideoIds = new Set();
-// job_id -> capture_id of the snapshot currently displayed in that camera tile
-let _homepageCameraCaptureIds = new Map();
+// job_id -> signature (capture_id + status) of the tile currently on screen
+let _homepageCameraSignatures = new Map();
+const HOMEPAGE_RECENT_LIMIT = 6;
+const HOMEPAGE_JOB_LIMIT = 6;
+const HOMEPAGE_EVENT_LIMIT = 5;
 
-async function loadHomepage() {
-    const [stats, captures, videos, allVideos, jobs, dashboard] = await Promise.all([
+async function fetchHomepageData() {
+    // Events and the storage guard are optional extras: a failure in either
+    // must not blank the whole dashboard.
+    const [stats, captures, allVideos, jobs, dashboard, events, storageGuard] = await Promise.all([
         apiRequest('/storage/stats'),
-        apiRequest('/captures/', { query: { page: 1, page_size: 5, sort_order: 'desc' } }),
-        apiRequest('/videos/', { query: { limit: 5 } }),
+        apiRequest('/captures/', { query: { page: 1, page_size: HOMEPAGE_RECENT_LIMIT, sort_order: 'desc' } }),
         apiRequest('/videos/'),
         apiRequest('/jobs/'),
-        apiRequest('/jobs/dashboard')
+        apiRequest('/jobs/dashboard'),
+        apiRequest('/events/').catch(() => []),
+        apiRequest('/settings/storage-guard').catch(() => null)
     ]);
+    return { stats, captures, allVideos, jobs, dashboard, events, storageGuard };
+}
 
-    // Track known IDs for live update detection
-    _homepageKnownCaptureIds = new Set((captures.captures || []).map(c => c.id));
-    _homepageKnownVideoIds = new Set(allVideos.filter(v => v.status === 'completed').map(v => v.id));
-
-    renderHomepageStats(stats, captures, allVideos, jobs);
-    renderHomepageDashboard(dashboard);
-    renderHomepageSpotlight(captures, allVideos);
-    renderHomepageCaptures(captures);
-    renderHomepageVideos(videos);
-
+async function loadHomepage() {
+    const data = await fetchHomepageData();
+    renderHomepage(data);
     startHomepagePoll();
+}
+
+function renderHomepage(data) {
+    renderHomepageAlerts(data.stats, data.jobs, data.storageGuard);
+    renderHomepageStats(data.stats, data.jobs);
+    renderHomepageDashboard(data.dashboard);
+    renderHomepageBuilds(data.allVideos);
+    renderHomepageVideos(data.allVideos);
+    renderHomepageCaptures(data.captures);
+    renderHomepageJobs(data.jobs);
+    renderHomepageEvents(data.events);
 }
 
 function startHomepagePoll() {
@@ -9375,36 +9385,7 @@ async function pollHomepageUpdates() {
     }
 
     try {
-        const [stats, captures, videos, allVideos, jobs, dashboard] = await Promise.all([
-            apiRequest('/storage/stats'),
-            apiRequest('/captures/', { query: { page: 1, page_size: 5, sort_order: 'desc' } }),
-            apiRequest('/videos/', { query: { limit: 5 } }),
-            apiRequest('/videos/'),
-            apiRequest('/jobs/'),
-            apiRequest('/jobs/dashboard')
-        ]);
-
-        // Always refresh stats
-        renderHomepageStats(stats, captures, allVideos, jobs);
-
-        // Swap in a new snapshot for any pinned job that captured one
-        renderHomepageDashboard(dashboard);
-
-        // Check for new captures
-        const currentCaptures = captures.captures || [];
-        const newCaptures = currentCaptures.filter(c => !_homepageKnownCaptureIds.has(c.id));
-        if (newCaptures.length > 0) {
-            newCaptures.forEach(c => _homepageKnownCaptureIds.add(c.id));
-            prependHomepageCaptures(newCaptures, currentCaptures);
-        }
-
-        // Check for new completed videos
-        const completedVideos = allVideos.filter(v => v.status === 'completed');
-        const newVideos = completedVideos.filter(v => !_homepageKnownVideoIds.has(v.id));
-        if (newVideos.length > 0) {
-            newVideos.forEach(v => _homepageKnownVideoIds.add(v.id));
-            prependHomepageVideos(newVideos, videos);
-        }
+        renderHomepage(await fetchHomepageData());
     } catch (e) {
         // Silent fail on poll
     }
@@ -9439,184 +9420,156 @@ function buildVideoCardHtml(v, extraClass) {
         </div>`;
 }
 
-function prependHomepageCaptures(newCaptures, allRecent) {
-    const container = document.getElementById('homepage-captures');
-
-    if (container.querySelector('.homepage-empty')) {
-        renderHomepageCaptures({ captures: allRecent });
-        return;
-    }
-
-    container.insertAdjacentHTML('afterbegin', newCaptures.map(c => buildCaptureCardHtml(c, 'homepage-card-new')).join(''));
-
-    const cards = container.querySelectorAll('.homepage-capture-card');
-    for (let i = 5; i < cards.length; i++) cards[i].remove();
-
-    container.scrollTo({ left: 0, behavior: 'smooth' });
+/** Update a container's HTML only when it actually changed, so the 10s poll doesn't churn the DOM. */
+function setDashboardHtml(container, html) {
+    if (!container || container._dashboardHtml === html) return;
+    container._dashboardHtml = html;
+    container.innerHTML = html;
 }
 
-function prependHomepageVideos(newVideos, recentVideos) {
-    const container = document.getElementById('homepage-videos');
-
-    if (container.querySelector('.homepage-empty')) {
-        renderHomepageVideos(recentVideos);
-        return;
+/** Short "in 5 min" style label for a future ISO timestamp. */
+function formatRelativeFuture(isoString) {
+    if (!isoString) return '';
+    const date = new Date(isoString);
+    if (isNaN(date.getTime())) return '';
+    const diffMin = Math.floor((date.getTime() - Date.now()) / 60000);
+    if (diffMin < 0) return 'due now';
+    if (diffMin < 1) return 'in <1 min';
+    if (diffMin < 60) return `in ${diffMin} min`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) {
+        const remMin = diffMin % 60;
+        return remMin ? `in ${diffHr}h ${remMin}m` : `in ${diffHr}h`;
     }
-
-    container.insertAdjacentHTML('afterbegin', newVideos.map(v => buildVideoCardHtml(v, 'homepage-card-new')).join(''));
-
-    const cards = container.querySelectorAll('.homepage-capture-card');
-    for (let i = 5; i < cards.length; i++) cards[i].remove();
-
-    container.scrollTo({ left: 0, behavior: 'smooth' });
+    return `in ${Math.floor(diffHr / 24)}d`;
 }
 
-function animateCounter(el, target, duration = 2000) {
-    const start = parseInt(el.dataset.currentValue || '0', 10);
-    if (start === target) return;
-    el.dataset.currentValue = target;
+function renderHomepageAlerts(stats, jobs, storageGuard) {
+    const container = document.getElementById('homepage-alerts');
+    if (!container) return;
+    const alerts = [];
 
-    // Pulse the parent stat card to draw attention
-    const card = el.closest('.homepage-stat-card');
-    if (card && start !== 0) {
-        card.classList.add('homepage-stat-pulse');
-        setTimeout(() => card.classList.remove('homepage-stat-pulse'), 1500);
+    jobs.filter(job => job.status === 'warning').forEach(job => {
+        alerts.push({
+            level: 'warning',
+            message: `${job.name}: ${job.warning_message || 'Capture is failing'}`,
+            actionLabel: 'Open job',
+            onClick: `navigateTo('/jobs/${job.id}')`
+        });
+    });
+
+    const minFreeGb = Number(storageGuard && storageGuard.min_free_gb) || 0;
+    if (minFreeGb > 0 && stats.disk_total > 0 && stats.disk_free < minFreeGb * 1024 * 1024 * 1024) {
+        alerts.push({
+            level: 'danger',
+            message: `Storage guard is active — only ${formatBytes(stats.disk_free)} free on disk, captures are paused until space is freed. Minimum is ${minFreeGb} GB.`,
+            actionLabel: 'Storage',
+            onClick: `navigateTo('/storage')`
+        });
     }
 
-    const startTime = performance.now();
-    const step = (now) => {
-        const progress = Math.min((now - startTime) / duration, 1);
-        const ease = 1 - Math.pow(1 - progress, 3);
-        const current = Math.round(start + (target - start) * ease);
-        el.textContent = current.toLocaleString();
-        if (progress < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+    container.hidden = alerts.length === 0;
+    setDashboardHtml(container, alerts.map(a => `
+        <div class="dashboard-alert ${a.level}">
+            <span class="dashboard-alert-icon" aria-hidden="true"></span>
+            <span class="dashboard-alert-text">${escapeHtml(a.message)}</span>
+            <button type="button" class="dashboard-alert-action" onclick="${a.onClick}">${escapeHtml(a.actionLabel)}</button>
+        </div>`).join(''));
 }
 
-function renderHomepageStats(stats, captures, videos, jobs) {
+function renderHomepageStats(stats, jobs) {
     const container = document.getElementById('homepage-stats');
-    const activeJobs = jobs.filter(j => j.status === 'active').length;
-    const totalJobs = jobs.length;
+    if (!container) return;
 
-    // First render — build the structure
+    const activeJobs = jobs.filter(j => j.status === 'active').length;
+    const warningJobs = jobs.filter(j => j.status === 'warning').length;
+    const totalJobs = jobs.length;
+    const mediaUsed = stats.captures_total_size + stats.videos_total_size;
+    const hasDisk = stats.disk_total > 0;
+    const diskPct = hasDisk ? Math.min(100, Math.round((stats.disk_used / stats.disk_total) * 100)) : null;
+
     if (!container.querySelector('.homepage-stat-value')) {
         container.innerHTML = `
-            <div class="homepage-stat-card" onclick="navigateTo('/captures')" title="View captures">
-                <div class="homepage-stat-value" id="hp-stat-captures">0</div>
-                <div class="homepage-stat-label">Captures</div>
-                <div class="homepage-stat-sub" id="hp-stat-captures-sub">${formatBytes(stats.captures_total_size)}</div>
-            </div>
-            <div class="homepage-stat-card" onclick="navigateTo('/timelapses')" title="View timelapses">
-                <div class="homepage-stat-value" id="hp-stat-videos">0</div>
-                <div class="homepage-stat-label">Timelapses</div>
-                <div class="homepage-stat-sub" id="hp-stat-videos-sub">${formatBytes(stats.videos_total_size)}</div>
-            </div>
-            <div class="homepage-stat-card" onclick="navigateTo('/jobs')" title="View jobs">
+            <button type="button" class="homepage-stat-card" onclick="navigateTo('/jobs')" title="View jobs">
                 <div class="homepage-stat-value" id="hp-stat-jobs">0</div>
-                <div class="homepage-stat-label">Jobs</div>
-                <div class="homepage-stat-sub" id="hp-stat-jobs-sub">${activeJobs} active</div>
-            </div>
-            <div class="homepage-stat-card" onclick="navigateTo('/storage')" title="View storage">
-                <div class="homepage-stat-value" id="hp-stat-storage">${formatBytes(stats.disk_used)}</div>
-                <div class="homepage-stat-label">Storage Used</div>
-                <div class="homepage-stat-sub" id="hp-stat-storage-sub">${formatBytes(stats.disk_free)} free</div>
-            </div>
+                <div class="homepage-stat-label">Active Jobs <span class="homepage-stat-sub" id="hp-stat-jobs-sub"></span></div>
+            </button>
+            <button type="button" class="homepage-stat-card" onclick="navigateTo('/captures')" title="View captures">
+                <div class="homepage-stat-value" id="hp-stat-captures">0</div>
+                <div class="homepage-stat-label">Captures <span class="homepage-stat-sub" id="hp-stat-captures-sub"></span></div>
+            </button>
+            <button type="button" class="homepage-stat-card" onclick="navigateTo('/timelapses')" title="View timelapses">
+                <div class="homepage-stat-value" id="hp-stat-videos">0</div>
+                <div class="homepage-stat-label">Timelapses <span class="homepage-stat-sub" id="hp-stat-videos-sub"></span></div>
+            </button>
+            <button type="button" class="homepage-stat-card" onclick="navigateTo('/storage')" title="View storage">
+                <div class="homepage-stat-value" id="hp-stat-storage">0 B</div>
+                <div class="homepage-stat-label">Storage <span class="homepage-stat-sub" id="hp-stat-storage-sub"></span></div>
+                <div class="homepage-disk-bar" id="hp-stat-disk-bar" hidden><span id="hp-stat-disk-fill"></span></div>
+            </button>
         `;
     }
 
-    // Animate numeric counters
-    animateCounter(document.getElementById('hp-stat-captures'), stats.captures_total_count);
-    animateCounter(document.getElementById('hp-stat-videos'), stats.videos_total_count);
-    animateCounter(document.getElementById('hp-stat-jobs'), totalJobs);
-
-    // Update text-based stats directly
+    document.getElementById('hp-stat-jobs').textContent = activeJobs.toLocaleString();
+    document.getElementById('hp-stat-jobs-sub').textContent = warningJobs > 0
+        ? `${warningJobs} warning${warningJobs === 1 ? '' : 's'} · ${totalJobs} total`
+        : `${totalJobs} total`;
+    document.getElementById('hp-stat-captures').textContent = stats.captures_total_count.toLocaleString();
     document.getElementById('hp-stat-captures-sub').textContent = formatBytes(stats.captures_total_size);
+    document.getElementById('hp-stat-videos').textContent = stats.videos_total_count.toLocaleString();
     document.getElementById('hp-stat-videos-sub').textContent = formatBytes(stats.videos_total_size);
-    document.getElementById('hp-stat-jobs-sub').textContent = `${activeJobs} active`;
-    document.getElementById('hp-stat-storage').textContent = formatBytes(stats.disk_used);
-    document.getElementById('hp-stat-storage-sub').textContent = `${formatBytes(stats.disk_free)} free`;
+    document.getElementById('hp-stat-storage').textContent = formatBytes(mediaUsed);
+    document.getElementById('hp-stat-storage-sub').textContent = hasDisk
+        ? `${formatBytes(stats.disk_free)} free`
+        : 'disk info unavailable';
+
+    const bar = document.getElementById('hp-stat-disk-bar');
+    const fill = document.getElementById('hp-stat-disk-fill');
+    if (bar && fill) {
+        bar.hidden = !hasDisk;
+        if (hasDisk) {
+            fill.style.width = `${diskPct}%`;
+            fill.classList.toggle('warn', diskPct >= 85 && diskPct < 95);
+            fill.classList.toggle('danger', diskPct >= 95);
+            bar.title = `${diskPct}% of disk used (${formatBytes(stats.disk_used)} of ${formatBytes(stats.disk_total)})`;
+        }
+    }
 }
 
-function renderHomepageSpotlight(captureData, allVideos) {
-    const container = document.getElementById('homepage-spotlight');
-    const captures = captureData.captures || [];
-    const completedVideos = allVideos.filter(v => v.status === 'completed');
-    const hasCaptures = captures.length > 0;
-    const hasVideos = completedVideos.length > 0;
+function renderHomepageBuilds(allVideos) {
+    const section = document.getElementById('homepage-builds-section');
+    const container = document.getElementById('homepage-builds');
+    if (!section || !container) return;
 
-    if (!hasCaptures && !hasVideos) {
-        container.innerHTML = `
-            <div class="homepage-spotlight-empty">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.4">
-                    <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
-                </svg>
-                <p>Nothing here yet!</p>
-                <span>Set up your first capture job to start building your timelapse library.</span>
-                <button class="btn btn-accent btn-sm" onclick="showCreateJobModal()">+ Create Job</button>
-            </div>`;
+    const builds = allVideos.filter(v => v.status === 'processing');
+    section.hidden = builds.length === 0;
+    if (!builds.length) {
+        setDashboardHtml(container, '');
         return;
     }
 
-    let captureCard = '';
-    if (hasCaptures) {
-        const c = captures[Math.floor(Math.random() * captures.length)];
-        captureCard = `
-            <div class="homepage-spotlight-card" onclick="navigateTo('/captures'); setTimeout(() => showCapturePreview(${c.id}), 300)" title="${escapeAttr(c.job_name || 'Capture')} · ${formatDateTime(c.captured_at)}">
-                <div class="homepage-spotlight-badge">Capture</div>
-                <img src="${API_BASE}/captures/${c.id}/thumbnail" alt="" loading="lazy" onerror="this.src='${PLACEHOLDER_IMG_SVG}'">
-                <div class="homepage-card-overlay">
-                    <div class="homepage-card-title">${escapeHtml(c.job_name || 'Unknown')}</div>
-                    <div class="homepage-card-sub">${formatDateTime(c.captured_at)}</div>
+    setDashboardHtml(container, builds.map(v => {
+        const pct = Math.max(0, Math.min(100, Math.round(v.progress || 0)));
+        return `
+            <div class="dashboard-build-row" onclick="navigateTo('/timelapses/${v.id}')" title="Open build">
+                <div class="dashboard-build-head">
+                    <span class="dashboard-build-name">${escapeHtml(v.name)}</span>
+                    <span class="dashboard-build-job">${escapeHtml(v.job_name || '')}</span>
+                    <span class="job-status processing">Processing</span>
+                    <span class="dashboard-build-pct">${pct}%</span>
                 </div>
+                <div class="progress-bar dashboard-build-progress"><div class="progress-fill" style="width:${pct}%"></div></div>
             </div>`;
-    } else {
-        captureCard = `
-            <div class="homepage-spotlight-card homepage-spotlight-placeholder">
-                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.4">
-                    <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
-                </svg>
-                <p>No captures yet</p>
-                <button class="btn btn-accent btn-sm" onclick="showCreateJobModal()">+ Create Job</button>
-            </div>`;
-    }
-
-    let videoCard = '';
-    if (hasVideos) {
-        const v = completedVideos[Math.floor(Math.random() * completedVideos.length)];
-        const thumbSrc = v.thumbnail_path ? `${API_BASE}/videos/${v.id}/thumbnail` : '';
-        videoCard = `
-            <div class="homepage-spotlight-card" onclick="navigateTo('/timelapses/${v.id}')" title="${escapeAttr(v.name)}">
-                <div class="homepage-spotlight-badge">Timelapse</div>
-                ${thumbSrc ? `<img src="${thumbSrc}" alt="" loading="lazy">` :
-                    `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:var(--bg-color);color:var(--text-muted);position:absolute;inset:0;">
-                        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
-                    </div>`}
-                <div class="homepage-card-overlay">
-                    <div class="homepage-card-title">${escapeHtml(v.name)}</div>
-                    <div class="homepage-card-sub">${v.duration_seconds ? formatDuration(v.duration_seconds) : ''} ${v.job_name ? '· ' + escapeHtml(v.job_name) : ''}</div>
-                </div>
-            </div>`;
-    } else {
-        videoCard = `
-            <div class="homepage-spotlight-card homepage-spotlight-placeholder">
-                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.4">
-                    <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>
-                </svg>
-                <p>No timelapses yet</p>
-                <button class="btn btn-accent btn-sm" onclick="navigateTo('/timelapses'); setTimeout(() => showProcessVideoModal(), 300)">+ Build Timelapse</button>
-            </div>`;
-    }
-
-    container.innerHTML = videoCard + captureCard;
+    }).join(''));
 }
 
 function renderHomepageCaptures(data) {
     const container = document.getElementById('homepage-captures');
-    const captures = data.captures || [];
+    if (!container) return;
+    const captures = (data && data.captures) || [];
 
     if (!captures.length) {
-        container.innerHTML = `
+        setDashboardHtml(container, `
             <div class="homepage-empty">
                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.4">
                     <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
@@ -9624,19 +9577,20 @@ function renderHomepageCaptures(data) {
                 <p>No captures yet</p>
                 <span>Create a job to start capturing images on a schedule</span>
                 <button class="btn btn-accent btn-sm" onclick="navigateTo('/jobs')">Go to Jobs →</button>
-            </div>`;
+            </div>`);
         return;
     }
 
-    container.innerHTML = captures.map(c => buildCaptureCardHtml(c)).join('');
+    setDashboardHtml(container, captures.slice(0, HOMEPAGE_RECENT_LIMIT).map(c => buildCaptureCardHtml(c)).join(''));
 }
 
-function renderHomepageVideos(videos) {
+function renderHomepageVideos(allVideos) {
     const container = document.getElementById('homepage-videos');
-    const completed = videos.filter(v => v.status === 'completed').slice(0, 5);
+    if (!container) return;
+    const completed = allVideos.filter(v => v.status === 'completed').slice(0, HOMEPAGE_RECENT_LIMIT);
 
     if (!completed.length) {
-        container.innerHTML = `
+        setDashboardHtml(container, `
             <div class="homepage-empty">
                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.4">
                     <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>
@@ -9644,11 +9598,90 @@ function renderHomepageVideos(videos) {
                 <p>No timelapses yet</p>
                 <span>Build a timelapse from your captures or import existing videos</span>
                 <button class="btn btn-accent btn-sm" onclick="navigateTo('/timelapses')">Go to Timelapses →</button>
-            </div>`;
+            </div>`);
         return;
     }
 
-    container.innerHTML = completed.map(v => buildVideoCardHtml(v)).join('');
+    setDashboardHtml(container, completed.map(v => buildVideoCardHtml(v)).join(''));
+}
+
+function renderHomepageJobs(jobs) {
+    const container = document.getElementById('homepage-jobs');
+    if (!container) return;
+
+    if (!jobs.length) {
+        setDashboardHtml(container, `
+            <div class="dashboard-panel-empty">
+                <p>No jobs yet</p>
+                <button class="btn btn-accent btn-sm" onclick="showCreateJobModal()">+ Create Job</button>
+            </div>`);
+        return;
+    }
+
+    const priority = { warning: 0, active: 1, sleeping: 2, completed: 3, disabled: 4 };
+    const sorted = [...jobs].sort((a, b) => (priority[a.status] ?? 5) - (priority[b.status] ?? 5));
+    const visible = sorted.slice(0, HOMEPAGE_JOB_LIMIT);
+
+    let html = visible.map(job => {
+        const { statusLabel, statusClass } = getJobStatusDisplay(job);
+        const last = job.latest_capture && job.latest_capture.captured_at;
+        const next = job.next_scheduled_capture_at || job.next_capture_at;
+        let meta;
+        if (job.status === 'warning') {
+            meta = job.warning_message || 'Capture is failing';
+        } else if (job.status === 'disabled') {
+            meta = last ? `Last capture ${formatEventTime(last)}` : 'No captures yet';
+        } else if (job.status === 'completed') {
+            meta = last ? `Last capture ${formatEventTime(last)}` : 'Completed';
+        } else {
+            const parts = [];
+            if (last) parts.push(`Last ${formatEventTime(last)}`);
+            if (next) parts.push(`Next ${formatRelativeFuture(next)}`);
+            meta = parts.join(' · ') || 'No captures yet';
+        }
+        const title = job.status === 'warning'
+            ? meta
+            : `Open ${job.name}${next ? ` — next capture ${formatDateTime(next)}` : ''}`;
+        return `
+            <div class="dashboard-job-row" onclick="navigateTo('/jobs/${job.id}')" title="${escapeAttr(title)}">
+                <span class="dashboard-status-dot ${statusClass}" aria-hidden="true"></span>
+                <div class="dashboard-job-main">
+                    <div class="dashboard-job-name">${escapeHtml(job.name)}</div>
+                    <div class="dashboard-job-meta${job.status === 'warning' ? ' warning' : ''}">${escapeHtml(meta)}</div>
+                </div>
+                <span class="job-status ${statusClass}">${statusLabel}</span>
+            </div>`;
+    }).join('');
+
+    if (jobs.length > visible.length) {
+        html += `<button type="button" class="dashboard-panel-more" onclick="navigateTo('/jobs')">View all ${jobs.length} jobs →</button>`;
+    }
+    setDashboardHtml(container, html);
+}
+
+function renderHomepageEvents(events) {
+    const container = document.getElementById('homepage-events');
+    if (!container) return;
+    events = Array.isArray(events) ? events : [];
+
+    if (!events.length) {
+        setDashboardHtml(container, '<div class="dashboard-panel-empty"><p>No recent activity</p></div>');
+        return;
+    }
+
+    const validCats = ['job', 'video', 'import', 'export', 'system'];
+    const html = events.slice(0, HOMEPAGE_EVENT_LIMIT).map(ev => {
+        const cat = validCats.includes(ev.category) ? ev.category : 'system';
+        return `
+            <div class="dashboard-event-row">
+                <span class="event-item-dot cat-${cat}"></span>
+                <div class="dashboard-event-main">
+                    <div class="dashboard-event-msg">${escapeHtml(ev.message)}</div>
+                    <div class="dashboard-event-time">${formatEventTime(ev.timestamp)}</div>
+                </div>
+            </div>`;
+    }).join('');
+    setDashboardHtml(container, html);
 }
 
 
@@ -9666,25 +9699,29 @@ function renderHomepageVideos(videos) {
 function buildDashboardCameraHtml(job, extraClass) {
     const hasSnapshot = job.capture_id != null;
     const imgSrc = hasSnapshot ? `${API_BASE}/captures/${job.capture_id}/image?v=${job.capture_id}` : '';
+    const { statusLabel, statusClass } = getJobStatusDisplay(job);
     return `
         <div class="homepage-camera-card${extraClass ? ' ' + extraClass : ''}" data-job-id="${job.id}" onclick="navigateTo('/jobs/${job.id}')" title="${escapeAttr(job.name)} — latest snapshot">
-            ${hasSnapshot
-                ? `<img src="${escapeAttr(imgSrc)}" alt="${escapeAttr(job.name)}" loading="lazy" onerror="onDashboardCameraImageError(this)">`
-                : `<div class="homepage-camera-empty">
-                       <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                           <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
-                       </svg>
-                       <p>No snapshot yet</p>
-                   </div>`}
-            <button class="homepage-camera-pin" onclick="event.stopPropagation(); toggleDashboardJob(${job.id}, '${escapeAttrJs(job.name)}')" title="Unpin from dashboard" aria-label="Unpin from dashboard">
-                ${CAMERA_PIN_SVG}
-            </button>
-            ${hasSnapshot ? `<a class="homepage-camera-open" href="/${escapeAttr(job.slug)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open the full-resolution live snapshot at /${escapeAttr(job.slug)}" aria-label="Open live snapshot">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            </a>` : ''}
-            <div class="homepage-card-overlay">
-                <div class="homepage-card-title">${escapeHtml(job.name)}</div>
-                <div class="homepage-card-sub">${hasSnapshot ? formatDateTime(job.captured_at) : 'Waiting for first snapshot'}</div>
+            <div class="homepage-camera-media">
+                ${hasSnapshot
+                    ? `<img src="${escapeAttr(imgSrc)}" alt="${escapeAttr(job.name)}" loading="lazy" onerror="onDashboardCameraImageError(this)">`
+                    : `<div class="homepage-camera-empty">
+                           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                               <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>
+                           </svg>
+                           <p>No snapshot yet</p>
+                       </div>`}
+                <div class="homepage-camera-badge"><span class="dashboard-status-dot ${statusClass}" aria-hidden="true"></span>${statusLabel}</div>
+                <button class="homepage-camera-pin" onclick="event.stopPropagation(); toggleDashboardJob(${job.id}, '${escapeAttrJs(job.name)}')" title="Unpin from dashboard" aria-label="Unpin from dashboard">
+                    ${CAMERA_PIN_SVG}
+                </button>
+                ${hasSnapshot ? `<a class="homepage-camera-open" href="/${escapeAttr(job.slug)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Open the full-resolution live snapshot at /${escapeAttr(job.slug)}" aria-label="Open live snapshot">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>` : ''}
+            </div>
+            <div class="homepage-camera-footer">
+                <div class="homepage-camera-name">${escapeHtml(job.name)}</div>
+                <div class="homepage-camera-time">${hasSnapshot ? formatDateTime(job.captured_at) : 'Waiting for first snapshot'}</div>
             </div>
         </div>`;
 }
@@ -9696,8 +9733,13 @@ function onDashboardCameraImageError(img) {
     const card = img.closest('.homepage-camera-card');
     if (!card || card.dataset.imageFailed === '1') return;
     card.dataset.imageFailed = '1';
+    const media = img.closest('.homepage-camera-media') || card;
     img.remove();
-    card.insertAdjacentHTML('afterbegin', CAMERA_IMAGE_ERROR_HTML);
+    media.insertAdjacentHTML('afterbegin', CAMERA_IMAGE_ERROR_HTML);
+}
+
+function cameraTileSignature(job) {
+    return `${job.capture_id ?? ''}|${job.status || ''}`;
 }
 
 function renderHomepageDashboard(jobs) {
@@ -9708,6 +9750,7 @@ function renderHomepageDashboard(jobs) {
     jobs = jobs || [];
     _dashboardPinnedJobIds = jobs.map(j => j.id);
     section.hidden = false;
+    container.classList.toggle('homepage-dashboard-single', jobs.length === 1);
 
     if (jobs.length === 0) {
         // Don't rewrite the prompt on every poll — it would fight with any
@@ -9719,30 +9762,31 @@ function renderHomepageDashboard(jobs) {
                 <span>Pin up to ${DASHBOARD_MAX_JOBS} jobs to see their latest snapshot here, refreshed automatically on every capture.</span>
                 <button class="btn btn-accent btn-sm" onclick="navigateTo('/jobs')">Choose Jobs →</button>
             </div>`;
-        _homepageCameraCaptureIds = new Map();
+        _homepageCameraSignatures = new Map();
         return;
     }
 
     // Re-render everything when the pinned set or its order changed; otherwise
-    // only the tiles whose newest snapshot actually moved, so the DOM isn't
-    // churned on every 10s poll. Comparing the id *sequence* (not just the set)
-    // keeps tile order in step with the server's dashboard_order — unpinning
-    // and re-pinning a job keeps the same ids but changes the order.
+    // only the tiles whose newest snapshot (or status) actually moved, so the
+    // DOM isn't churned on every 10s poll. Comparing the id *sequence* (not just
+    // the set) keeps tile order in step with the server's dashboard_order —
+    // unpinning and re-pinning a job keeps the same ids but changes the order.
     const currentIds = jobs.map(j => j.id);
-    const renderedIds = [..._homepageCameraCaptureIds.keys()];
+    const renderedIds = [..._homepageCameraSignatures.keys()];
     const orderChanged = currentIds.length !== renderedIds.length
         || currentIds.some((id, i) => id !== renderedIds[i]);
 
     if (orderChanged) {
         container.innerHTML = jobs.map(j => buildDashboardCameraHtml(j)).join('');
-        _homepageCameraCaptureIds = new Map(jobs.map(j => [j.id, j.capture_id]));
+        _homepageCameraSignatures = new Map(jobs.map(j => [j.id, cameraTileSignature(j)]));
         return;
     }
 
     jobs.forEach(job => {
-        const previous = _homepageCameraCaptureIds.get(job.id);
-        _homepageCameraCaptureIds.set(job.id, job.capture_id);
-        if (previous === job.capture_id) return;
+        const signature = cameraTileSignature(job);
+        const previous = _homepageCameraSignatures.get(job.id);
+        _homepageCameraSignatures.set(job.id, signature);
+        if (previous === signature) return;
         const card = container.querySelector(`.homepage-camera-card[data-job-id="${job.id}"]`);
         if (!card) return;
         const wrapper = document.createElement('div');
