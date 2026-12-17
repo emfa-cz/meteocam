@@ -1,8 +1,8 @@
 """
 Pydantic models for request/response validation
 """
-from pydantic import BaseModel, Field, field_validator, model_validator
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime, timedelta
 from enum import Enum
 import re
@@ -404,6 +404,94 @@ class WallJobResponse(BaseModel):
     status: str
     capture_id: Optional[int] = None
     captured_at: Optional[str] = None
+
+
+class WallTileRect(BaseModel):
+    """Normalized (0..1) rectangle of one tile on the custom wall canvas."""
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0, le=1)
+    h: float = Field(gt=0, le=1)
+
+
+class WallLayout(BaseModel):
+    """Saved wall layout: automatic or custom normalized tile rectangles."""
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    mode: Literal['auto', 'custom'] = 'auto'
+    aspect: Optional[float] = Field(default=None, gt=0, le=1000)
+    rects: Dict[int, WallTileRect] = Field(default_factory=dict)
+
+    @field_validator('rects')
+    @classmethod
+    def validate_rects(cls, value):
+        if len(value) > 500:
+            raise ValueError('Too many wall tiles')
+        for job_id, rect in value.items():
+            if job_id <= 0:
+                raise ValueError('Wall tile job ids must be positive')
+            if rect.x + rect.w > 1 + 1e-6 or rect.y + rect.h > 1 + 1e-6:
+                raise ValueError('Wall tile rectangle exceeds the canvas')
+        return value
+
+    @model_validator(mode='after')
+    def validate_custom_layout(self):
+        if self.mode == 'custom' and self.aspect is None:
+            raise ValueError('Custom wall layouts need an aspect ratio')
+        return self
+
+
+class WallOptions(BaseModel):
+    """Per-user display options for the camera wall."""
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    showLabels: bool = True
+    snapGrid: bool = True
+    refreshSeconds: int = 5
+    gap: int = 4
+
+    @field_validator('refreshSeconds')
+    @classmethod
+    def validate_refresh_seconds(cls, value):
+        if value not in (5, 10, 15, 30, 60):
+            raise ValueError('refreshSeconds must be one of 5, 10, 15, 30 or 60')
+        return value
+
+    @field_validator('gap')
+    @classmethod
+    def validate_gap(cls, value):
+        if value not in (0, 2, 4, 8, 12, 16):
+            raise ValueError('gap must be one of 0, 2, 4, 8, 12 or 16')
+        return value
+
+
+class WallPreferencesPayload(BaseModel):
+    """Everything the wall remembers for one user account."""
+    model_config = ConfigDict(extra='forbid')
+    layout: WallLayout = Field(default_factory=WallLayout)
+    options: WallOptions = Field(default_factory=WallOptions)
+    selection: Optional[List[int]] = None
+
+    @field_validator('selection')
+    @classmethod
+    def validate_selection(cls, value):
+        if value is None:
+            return None
+        if len(value) > 500:
+            raise ValueError('Too many selected wall cameras')
+        result = []
+        seen = set()
+        for job_id in value:
+            if job_id <= 0:
+                raise ValueError('Selected wall job ids must be positive')
+            if job_id not in seen:
+                seen.add(job_id)
+                result.append(job_id)
+        return result
+
+
+class WallPreferencesResponse(WallPreferencesPayload):
+    """Saved wall preferences plus when they were last written."""
+    updated_at: Optional[str] = None
 
 
 class CaptureResponse(BaseModel):

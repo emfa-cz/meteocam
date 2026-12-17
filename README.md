@@ -127,8 +127,8 @@ Typical uses:
   a glance and click a day to filter the gallery
 - Pin up to 3 jobs to the dashboard to see their latest snapshot at a glance
 - **Camera Wall** at `/wall`: every camera's newest snapshot on one screen,
-  chosen per browser, auto-refreshing as new frames arrive and sized to fill
-  the viewport without cropping or stretching — built for a TV or kiosk
+  chosen per user account, auto-refreshing as new frames arrive and sized to
+  fill the viewport without cropping or stretching — built for a TV or kiosk
 - Every job has a stable live snapshot URL (`/<job-slug>`) that serves its
   newest capture as a plain JPEG — embeddable in any page
 - Import/export jobs as archives (ZIP, TAR, GZ, RAR, 7Z) with full metadata
@@ -951,9 +951,9 @@ once — all jobs are shown by default, and snapshots refresh automatically as
 each job captures a new frame.
 
 - **Choose cameras**: click **Cameras** in the toolbar to tick the cameras to
-  display, or use **All** / **None**. The selection is remembered per browser
-  via `localStorage`, and newly created jobs join the wall automatically while
-  every camera is selected.
+  display, or use **All** / **None**. The selection is saved to your user account
+  on the server, so it is shared across your browsers and devices, and newly
+  created jobs join the wall automatically while every camera is selected.
 - **No cropping or stretching**: each snapshot keeps its own aspect ratio and
   the layout picks the row arrangement that fills the screen best - preferring
   layouts that span the full width - centred with dark margins only if the
@@ -962,15 +962,20 @@ each job captures a new frame.
   to move it, drag its bottom-right corner handle to resize it, and use the
   arrow keys to nudge the selected tile (`Shift` for bigger steps). Tiles snap
   to a grid and to the stage and neighbouring tile edges; turn snapping off in
-  **Display**. The custom arrangement is remembered per browser in
-  `localStorage`, and **Auto layout** resets it at any time. Newly selected jobs
+  **Display**. The custom arrangement, display options and camera selection are
+  stored per user account on the server, so they follow you to another browser
+  or device; **Auto layout** resets the layout at any time. Newly selected jobs
   split the largest tile so nothing overlaps; resizing never distorts or crops
   the snapshot - it stays letterboxed inside its tile. Custom layouts scale
   uniformly when the stage changes shape (for example when entering
   fullscreen), so tiles keep their proportions instead of developing gaps.
+  Preferences saved by older versions in browser `localStorage` are migrated to
+  the account automatically.
 - **Display options**: **Display** toggles camera labels and snapping, sets the
   auto-refresh interval (5-60 s), and adjusts the gap used by the automatic
-  layout.
+  layout. These options are saved with the rest of the wall preferences on your
+  user account, and any signed-in account (including read-only viewers) can
+  customize its own wall.
 - **TV / kiosk mode**: click **Fullscreen** (or use the browser's F11) for a
   chromeless wall. With the **Fullscreen** button the toolbar auto-hides and
   reappears when you move the mouse or touch the screen; press `Esc` to exit.
@@ -1275,6 +1280,29 @@ curl http://localhost:8080/api/jobs/wall -H "X-API-Key: YOUR_KEY"
 Returns each job sorted by name (`id`, `name`, `slug`, `status`, `capture_id`,
 `captured_at`); `capture_id` and `captured_at` are `null` until the job has a
 snapshot. The browser uses those fields to fetch only the changed frame.
+
+**Read or save the signed-in user's Camera Wall preferences**
+
+The wall layout, display options and selected cameras live on the server per
+user account (`GET` and `PUT /api/wall/preferences`). These endpoints use the
+web session cookie rather than an API key - the preferences need an account to
+belong to, and viewer accounts may update their own wall. The JSON body is:
+
+```json
+{
+  "layout": {
+    "mode": "custom",
+    "aspect": 1.777,
+    "rects": {"1": {"x": 0, "y": 0, "w": 0.5, "h": 1}}
+  },
+  "options": {"showLabels": true, "snapGrid": true, "refreshSeconds": 5, "gap": 4},
+  "selection": [1, 2]
+}
+```
+
+`layout.mode` is `auto` or `custom`; a custom layout needs its `aspect` (the
+design canvas ratio used to scale tiles without stretching) and normalized
+`rects`. `selection: null` means all cameras.
 
 **Fetch a job's latest snapshot as a plain JPEG**
 

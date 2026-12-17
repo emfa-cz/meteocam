@@ -9814,6 +9814,11 @@ let _wallJobs = [];
 let _wallSelectedIds = null; // null means "all jobs", including jobs added later
 let _wallSelectionLoaded = false;
 let _wallPreferencesLoaded = false;
+let _wallServerPreferencesLoaded = false;
+let _wallPrefsSaveTimer = null;
+let _wallPrefsSaving = false;
+let _wallPrefsDirty = false;
+let _wallPrefsErrorShown = false;
 let _wallLayoutMode = 'auto'; // 'auto' | 'custom'
 let _wallLayoutAspect = 16 / 9; // design stage aspect ratio custom rects are normalized to
 let _wallCustomRects = {};    // job id -> normalized { x, y, w, h } within that canvas
@@ -10103,6 +10108,207 @@ function snapWallResize(start, size, minSize, maxSize, targets, threshold) {
     return best;
 }
 
+function normalizeWallOptions(raw) {
+    const options = {
+        showLabels: true,
+        snapGrid: true,
+        refreshSeconds: WALL_DEFAULT_REFRESH_S,
+        gap: WALL_DEFAULT_GAP,
+    };
+    if (!raw || typeof raw !== 'object') return options;
+    if (typeof raw.showLabels === 'boolean') options.showLabels = raw.showLabels;
+    if (typeof raw.snapGrid === 'boolean') options.snapGrid = raw.snapGrid;
+    if (WALL_REFRESH_OPTIONS.includes(Number(raw.refreshSeconds))) {
+        options.refreshSeconds = Number(raw.refreshSeconds);
+    }
+    if (WALL_GAP_OPTIONS.includes(Number(raw.gap))) {
+        options.gap = Number(raw.gap);
+    }
+    return options;
+}
+
+function normalizeWallLayout(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.mode === 'auto') {
+        return { mode: 'auto', aspect: null, rects: {} };
+    }
+    if (raw.mode !== 'custom' || !raw.rects || typeof raw.rects !== 'object') {
+        return null;
+    }
+    const rects = {};
+    Object.keys(raw.rects).forEach((key) => {
+        const jobId = Number(key);
+        if (!Number.isInteger(jobId) || jobId <= 0) return;
+        const rect = sanitizeWallRect(raw.rects[key]);
+        if (rect) rects[jobId] = rect;
+    });
+    const parsedAspect = Number(raw.aspect);
+    return {
+        mode: 'custom',
+        aspect: (Number.isFinite(parsedAspect) && parsedAspect > 0)
+            ? parsedAspect
+            : getWallStageAspect(),
+        rects,
+    };
+}
+
+function normalizeWallSelection(raw) {
+    if (!Array.isArray(raw)) return null;
+    const ids = [];
+    const seen = new Set();
+    raw.forEach((value) => {
+        const jobId = Number(value);
+        if (!Number.isInteger(jobId) || jobId <= 0 || seen.has(jobId)) return;
+        seen.add(jobId);
+        ids.push(jobId);
+    });
+    return ids;
+}
+
+function normalizeWallPreferences(raw) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    return {
+        layout: normalizeWallLayout(source.layout) || { mode: 'auto', aspect: null, rects: {} },
+        options: normalizeWallOptions(source.options),
+        selection: normalizeWallSelection(source.selection),
+    };
+}
+
+function applyWallLayoutState(layout) {
+    if (!layout) return;
+    if (layout.mode === 'custom') {
+        _wallLayoutMode = 'custom';
+        _wallLayoutAspect = layout.aspect;
+        _wallCustomRects = { ...layout.rects };
+    } else {
+        _wallLayoutMode = 'auto';
+        _wallLayoutAspect = getWallStageAspect();
+        _wallCustomRects = {};
+    }
+}
+
+function applyWallPreferences(prefs) {
+    if (!prefs) return;
+    const normalized = normalizeWallPreferences(prefs);
+    _wallOptions = normalized.options;
+    applyWallLayoutState(normalized.layout);
+    _wallSelectedIds = normalized.selection === null ? null : new Set(normalized.selection);
+    _wallSelectionLoaded = true;
+}
+
+function hasLocalWallPreferences() {
+    try {
+        return localStorage.getItem(WALL_STORAGE_KEY) != null
+            || localStorage.getItem(WALL_LAYOUT_STORAGE_KEY) != null
+            || localStorage.getItem(WALL_OPTIONS_STORAGE_KEY) != null;
+    } catch (e) {
+        return false;
+    }
+}
+
+function clearLocalWallPreferences() {
+    try {
+        localStorage.removeItem(WALL_STORAGE_KEY);
+        localStorage.removeItem(WALL_LAYOUT_STORAGE_KEY);
+        localStorage.removeItem(WALL_OPTIONS_STORAGE_KEY);
+    } catch (e) {
+        // Storage may be unavailable; server-side preferences are unaffected.
+    }
+}
+
+function buildWallPreferencesPayload() {
+    const rects = {};
+    if (_wallLayoutMode === 'custom') {
+        Object.keys(_wallCustomRects).forEach((jobId) => {
+            const rect = _wallCustomRects[jobId];
+            if (rect) rects[jobId] = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+        });
+    }
+    return {
+        layout: _wallLayoutMode === 'custom'
+            ? { mode: 'custom', aspect: _wallLayoutAspect, rects }
+            : { mode: 'auto', aspect: null, rects: {} },
+        options: {
+            showLabels: !!_wallOptions.showLabels,
+            snapGrid: !!_wallOptions.snapGrid,
+            refreshSeconds: _wallOptions.refreshSeconds,
+            gap: _wallOptions.gap,
+        },
+        selection: _wallSelectedIds === null ? null : [..._wallSelectedIds],
+    };
+}
+
+function scheduleWallPreferencesSave() {
+    _wallPrefsDirty = true;
+    if (_wallPrefsSaveTimer) clearTimeout(_wallPrefsSaveTimer);
+    _wallPrefsSaveTimer = setTimeout(() => {
+        _wallPrefsSaveTimer = null;
+        flushWallPreferencesSave();
+    }, 150);
+}
+
+async function flushWallPreferencesSave() {
+    if (_wallPrefsSaving) return;
+    _wallPrefsSaving = true;
+    let failed = false;
+    try {
+        while (_wallPrefsDirty) {
+            _wallPrefsDirty = false;
+            const payload = buildWallPreferencesPayload();
+            await apiRequest('/wall/preferences', { method: 'PUT', body: payload });
+            clearLocalWallPreferences();
+            _wallPrefsErrorShown = false;
+        }
+    } catch (error) {
+        failed = true;
+        _wallPrefsDirty = true;
+        if (!_wallPrefsErrorShown) {
+            _wallPrefsErrorShown = true;
+            showNotification(error.message || 'Failed to save wall settings', 'error');
+        }
+    } finally {
+        _wallPrefsSaving = false;
+        if (_wallPrefsDirty && !failed && !_wallPrefsSaveTimer) {
+            scheduleWallPreferencesSave();
+        }
+    }
+}
+
+async function loadWallPreferencesFromServer() {
+    if (_wallServerPreferencesLoaded) return;
+
+    let remote = null;
+    try {
+        remote = await apiRequest('/wall/preferences');
+    } catch (error) {
+        // Fall back to locally loaded preferences; edits will retry the server.
+        _wallServerPreferencesLoaded = true;
+        return;
+    }
+
+    if (_wallPrefsDirty || _wallPrefsSaving) {
+        // The user changed something before the server snapshot arrived; keep
+        // the local change and let the queued save become authoritative.
+        _wallServerPreferencesLoaded = true;
+        return;
+    }
+
+    if (remote && remote.updated_at) {
+        applyWallPreferences(remote);
+        clearLocalWallPreferences();
+        _wallServerPreferencesLoaded = true;
+        return;
+    }
+
+    _wallServerPreferencesLoaded = true;
+    // No server-side row yet: migrate any preferences from the old
+    // browser-only localStorage implementation once.
+    if (hasLocalWallPreferences()) {
+        _wallPrefsDirty = true;
+        await flushWallPreferencesSave();
+    }
+}
+
 function loadWallPreferences() {
     if (_wallPreferencesLoaded) return;
     _wallPreferencesLoaded = true;
@@ -10110,17 +10316,7 @@ function loadWallPreferences() {
     try {
         const rawOptions = localStorage.getItem(WALL_OPTIONS_STORAGE_KEY);
         if (rawOptions != null) {
-            const parsed = JSON.parse(rawOptions);
-            if (parsed && typeof parsed === 'object') {
-                if (typeof parsed.showLabels === 'boolean') _wallOptions.showLabels = parsed.showLabels;
-                if (typeof parsed.snapGrid === 'boolean') _wallOptions.snapGrid = parsed.snapGrid;
-                if (WALL_REFRESH_OPTIONS.includes(Number(parsed.refreshSeconds))) {
-                    _wallOptions.refreshSeconds = Number(parsed.refreshSeconds);
-                }
-                if (WALL_GAP_OPTIONS.includes(Number(parsed.gap))) {
-                    _wallOptions.gap = Number(parsed.gap);
-                }
-            }
+            _wallOptions = normalizeWallOptions(JSON.parse(rawOptions));
         }
     } catch (e) {
         // Ignore corrupt options and keep the defaults.
@@ -10129,22 +10325,8 @@ function loadWallPreferences() {
     try {
         const rawLayout = localStorage.getItem(WALL_LAYOUT_STORAGE_KEY);
         if (rawLayout != null) {
-            const parsed = JSON.parse(rawLayout);
-            if (parsed && parsed.mode === 'custom' && parsed.rects && typeof parsed.rects === 'object') {
-                const rects = {};
-                Object.keys(parsed.rects).forEach((key) => {
-                    const jobId = Number(key);
-                    if (!Number.isFinite(jobId)) return;
-                    const rect = sanitizeWallRect(parsed.rects[key]);
-                    if (rect) rects[jobId] = rect;
-                });
-                _wallCustomRects = rects;
-                const parsedAspect = Number(parsed.aspect);
-                _wallLayoutAspect = (Number.isFinite(parsedAspect) && parsedAspect > 0)
-                    ? parsedAspect
-                    : getWallStageAspect();
-                _wallLayoutMode = 'custom';
-            }
+            const layout = normalizeWallLayout(JSON.parse(rawLayout));
+            if (layout) applyWallLayoutState(layout);
         }
     } catch (e) {
         _wallLayoutMode = 'auto';
@@ -10154,31 +10336,11 @@ function loadWallPreferences() {
 }
 
 function saveWallOptions() {
-    try {
-        localStorage.setItem(WALL_OPTIONS_STORAGE_KEY, JSON.stringify(_wallOptions));
-    } catch (e) {
-        // Storage may be unavailable (private mode); options still work for the session.
-    }
+    scheduleWallPreferencesSave();
 }
 
 function saveWallLayout() {
-    try {
-        if (_wallLayoutMode !== 'custom') {
-            localStorage.removeItem(WALL_LAYOUT_STORAGE_KEY);
-            return;
-        }
-        const rects = {};
-        Object.keys(_wallCustomRects).forEach((jobId) => {
-            rects[jobId] = _wallCustomRects[jobId];
-        });
-        localStorage.setItem(WALL_LAYOUT_STORAGE_KEY, JSON.stringify({
-            mode: 'custom',
-            aspect: _wallLayoutAspect,
-            rects,
-        }));
-    } catch (e) {
-        // See saveWallOptions().
-    }
+    scheduleWallPreferencesSave();
 }
 
 function syncWallOptionsControls() {
@@ -10233,22 +10395,15 @@ function loadWallSelection() {
             return;
         }
         const parsed = JSON.parse(raw);
-        _wallSelectedIds = Array.isArray(parsed)
-            ? new Set(parsed.map(Number).filter(Number.isFinite))
-            : null;
+        const ids = normalizeWallSelection(parsed);
+        _wallSelectedIds = ids === null ? null : new Set(ids);
     } catch (e) {
         _wallSelectedIds = null;
     }
 }
 
 function saveWallSelection() {
-    try {
-        if (_wallSelectedIds === null) localStorage.removeItem(WALL_STORAGE_KEY);
-        else localStorage.setItem(WALL_STORAGE_KEY, JSON.stringify([..._wallSelectedIds]));
-    } catch (e) {
-        // A browser that blocks localStorage still gets a working wall, just
-        // without remembering the selection between visits.
-    }
+    scheduleWallPreferencesSave();
 }
 
 function isWallJobSelected(jobId) {
@@ -10265,6 +10420,8 @@ async function loadWall() {
     attachWallListeners();
     applyWallOptions();
     setupWallResizeObserver();
+    await loadWallPreferencesFromServer();
+    applyWallOptions();
     startWallPoll();
     await refreshWall();
 }

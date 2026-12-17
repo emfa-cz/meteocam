@@ -237,6 +237,10 @@ def delete_user(user_id: int) -> None:
     with get_db() as conn:
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute(
+            "DELETE FROM user_wall_preferences WHERE owner = ?",
+            (f"user:{user_id}",),
+        )
 
 
 def check_login(username: str, password: str) -> Optional[dict]:
@@ -489,14 +493,26 @@ def _enforce_csrf(request: Request) -> None:
 # Dependencies
 # ---------------------------------------------------------------------------
 
-def require_session(request: Request) -> bool:
-    """Dependency for endpoints that must be driven by the web UI session."""
-    if not request_has_valid_session(request):
+def require_session_user(request: Request) -> dict:
+    """Dependency returning the signed-in user and enforcing CSRF.
+
+    Unlike ``verify_api_key`` this requires a real account, so per-user
+    preferences have an owner; read-only viewer accounts can still update
+    their own personal preferences.
+    """
+    user = get_session_user(request)
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
     _enforce_csrf(request)
+    return user
+
+
+def require_session(request: Request) -> bool:
+    """Dependency for endpoints that must be driven by the web UI session."""
+    require_session_user(request)
     return True
 
 

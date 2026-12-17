@@ -236,6 +236,37 @@ test('custom layout canvas letterboxes the design proportionally, never stretche
     assert.strictEqual(empty.height, 0);
 });
 
+test('wall preferences normalize server/local payloads and reject junk', () => {
+    const normalize = sandbox.normalizeWallPreferences;
+    const parsed = normalize({
+        layout: {
+            mode: 'custom',
+            aspect: 2,
+            rects: {
+                '1': { x: 0.1, y: 0.1, w: 0.4, h: 0.4 },
+                '2': { x: 2, y: 0, w: 0, h: 1 },
+                bad: { x: 0, y: 0, w: 0.5, h: 0.5 },
+            },
+        },
+        options: { showLabels: false, snapGrid: false, refreshSeconds: 15, gap: 99 },
+        selection: [3, 3, '4', -1, 'nope'],
+    });
+    assert.strictEqual(parsed.layout.mode, 'custom');
+    assert.strictEqual(parsed.layout.aspect, 2);
+    assert.deepStrictEqual(Object.keys(parsed.layout.rects), ['1']);
+    assert.strictEqual(parsed.options.showLabels, false);
+    assert.strictEqual(parsed.options.snapGrid, false);
+    assert.strictEqual(parsed.options.refreshSeconds, 15);
+    assert.strictEqual(parsed.options.gap, 4);
+    assert.strictEqual(JSON.stringify(parsed.selection), '[3,4]');
+
+    const fallback = normalize({ layout: null, options: null, selection: null });
+    assert.strictEqual(fallback.layout.mode, 'auto');
+    assert.strictEqual(JSON.stringify(fallback.layout.rects), '{}');
+    assert.strictEqual(fallback.options.refreshSeconds, 5);
+    assert.strictEqual(fallback.selection, null);
+});
+
 test('/wall routes to the wall view', () => {
     const route = sandbox.parseRoute('/wall');
     assert.strictEqual(route.view, 'wall');

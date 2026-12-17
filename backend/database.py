@@ -115,6 +115,18 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+
+        # Per-user camera wall preferences (layout, display options, selected
+        # cameras). Keyed by an owner string such as 'user:1' so the row can be
+        # shared by every browser signed in to that account; the JSON payload
+        # is validated by the API models before it is written.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_wall_preferences (
+                owner TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
         
         # Jobs table
         cursor.execute("""

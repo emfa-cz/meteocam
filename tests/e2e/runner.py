@@ -17,6 +17,7 @@ from lib import ApiClient, wait_for_health, get_api_key
 from scenarios import (
     health,
     auth,
+    wall_preferences,
     job_lifecycle,
     manual_capture,
     video_build,
@@ -37,6 +38,7 @@ DB_PATH = os.environ.get("METEOCAM_DB_PATH", "/app/data/meteocam.db")
 SCENARIOS = [
     ("health", health.run),
     ("auth", auth.run),
+    ("wall_preferences", wall_preferences.run),
     ("job_lifecycle", job_lifecycle.run),
     ("manual_capture", manual_capture.run),
     ("video_build", video_build.run),
