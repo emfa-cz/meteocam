@@ -9,9 +9,10 @@ import json
 import os
 import logging
 
-from ..models import VideoCreate, VideoResponse
+from ..models import VideoCreate, VideoResponse, BuildEstimateRequest, BuildEstimateResponse
 from ..database import get_db, dict_from_row
 from ..services.video_processor import process_video, cancel_video, generate_gif
+from ..services.build_estimator import estimate_build_time
 from ..utils import get_now, to_iso
 from ..helpers.db_helpers import get_or_404, normalize_favorite, fetch_tags_for_videos, fetch_tags_for_jobs, set_video_tags
 from ..helpers.template_vars import build_datetime_vars
@@ -124,6 +125,32 @@ async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
         
         cursor.execute("SELECT * FROM processed_videos WHERE id = ?", (created_ids[0],))
         return dict_from_row(cursor.fetchone())
+
+
+@router.post("/build-estimate", response_model=BuildEstimateResponse)
+async def estimate_video_build(request: BuildEstimateRequest):
+    """Estimate how long a manual build will take on this server.
+
+    Returns the frame count, output variant count and estimated render time,
+    calibrated against recent completed builds when available. Defined before
+    the ``/{video_id}`` routes so the literal path is never treated as an id.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        job_dict = get_or_404(cursor,
+            "SELECT * FROM jobs WHERE id = ?",
+            (request.job_id,), "Job not found")
+        return estimate_build_time(
+            conn,
+            job_dict,
+            start_capture_id=request.start_capture_id,
+            end_capture_id=request.end_capture_id,
+            start_time=request.start_time,
+            end_time=request.end_time,
+            quality=request.quality,
+            encoder=request.encoder,
+            text_overlay=request.text_overlay.model_dump() if request.text_overlay else None,
+        )
 
 
 @router.get("/encoders")

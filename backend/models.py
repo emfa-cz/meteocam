@@ -552,6 +552,28 @@ class VideoCreate(BaseModel):
     tag_ids: Optional[List[int]] = None
 
 
+class BuildEstimateRequest(BaseModel):
+    """Inputs for estimating how long a manual video build will take."""
+    job_id: int
+    start_capture_id: Optional[int] = None
+    end_capture_id: Optional[int] = None
+    start_time: Optional[str] = None  # ISO datetime string
+    end_time: Optional[str] = None  # ISO datetime string
+    quality: str = Field(default="high", pattern=r"^(low|medium|high|maximum)$")
+    encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$")
+    text_overlay: Optional[TextOverlayConfig] = None
+
+
+class BuildEstimateResponse(BaseModel):
+    frames: int
+    variants: int
+    estimated_seconds: float
+    resolution: str
+    encoder: str
+    calibrated: bool
+    samples: int
+
+
 class VideoResponse(BaseModel):
     id: int
     job_id: Optional[int] = None

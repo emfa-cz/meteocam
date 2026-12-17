@@ -104,6 +104,10 @@ Typical uses:
   every capture and every video
 - **Target video length**: ask for "a 60-second video" and the framerate is
   computed per build instead of set by hand
+- **Estimated build time** in the manual Build Timelapse dialog: predicts how
+  long the render will take from the frame count, native resolution, encoder,
+  quality and overlay settings, and calibrates itself against recent completed
+  builds on the same server
 - **Hardware-accelerated encoding** — NVENC, Intel Quick Sync, VAAPI or V4L2,
   each probed with a real test encode at runtime, with automatic fallback to
   software x264

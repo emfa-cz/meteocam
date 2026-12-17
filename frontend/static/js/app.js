@@ -866,7 +866,13 @@ function startApp() {
             }
         }, 300));
     }
-    
+
+    // Quality / encoder changes re-estimate how long the manual build will take
+    ['video_quality', 'video_encoder'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('change', scheduleVideoBuildEstimate);
+    });
+
     // Setup duration estimate listeners for job creation form
     const jobCreationEstimateFields = ['start_datetime', 'end_datetime', 'interval_seconds', 'framerate', 
                                        'time_window_enabled', 'time_window_start', 'time_window_end'];
@@ -3794,6 +3800,7 @@ async function showProcessVideoModal(jobId, jobName) {
         document.getElementById('use_range').checked = false;
         document.getElementById('capture-range-fields').classList.add('disabled');
         document.getElementById('video-duration-estimate').innerHTML = '<span style="color: var(--text-secondary); font-size: 0.85rem;">No job selected</span>';
+        resetVideoBuildEstimate('Select a job to estimate build time');
         document.getElementById('available-range-info').style.display = 'none';
         // Reset text overlay
         resetOverlayPreview();
@@ -3892,6 +3899,7 @@ async function onJobSelectChange() {
     if (!jobId) {
         document.getElementById('process_job_id').value = '';
         document.getElementById('video-duration-estimate').innerHTML = '<span style="color: var(--text-secondary); font-size: 0.85rem;">No job selected</span>';
+        resetVideoBuildEstimate('Select a job to estimate build time');
         document.getElementById('available-range-info').style.display = 'none';
         const createBtn = document.getElementById('create-video-btn');
         if (createBtn) {
@@ -3962,7 +3970,10 @@ async function populateVideoFormFromJob(jobId, jobName) {
     // Encoder options + sensible default from the job's auto-build setting
     loadEncoderOptions().then(() => {
         const encSel = document.getElementById('video_encoder');
-        if (encSel && job.auto_build_encoder) encSel.value = job.auto_build_encoder;
+        if (encSel && job.auto_build_encoder) {
+            encSel.value = job.auto_build_encoder;
+            scheduleVideoBuildEstimate();
+        }
     });
     
     // Store capture count for duration calculation
@@ -4108,6 +4119,9 @@ function displayDurationEstimate(captureCount, framerate) {
     // Remember the count for processVideo() — a target length needs it to
     // compute the effective FPS
     window._lastRangeCount = captureCount;
+    // Also refresh the estimated render time (quality, encoder and overlay
+    // edits all flow through this function).
+    scheduleVideoBuildEstimate();
 
     if (captureCount === 0) {
         document.getElementById('video-duration-estimate').innerHTML = `
@@ -4131,6 +4145,108 @@ function displayDurationEstimate(captureCount, framerate) {
         <span style="font-weight: 600;">${minutes}m ${seconds}s</span>
         <span style="color: var(--text-secondary); font-size: 0.85rem;"> · ${captureCount} captures @ ${framerate} FPS</span>
     `;
+}
+
+// ─── Manual build render-time estimate ───
+
+let _videoBuildEstimateTimer = null;
+let _videoBuildEstimateSeq = 0;
+
+function formatBuildTimeEstimate(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '0s';
+    if (seconds < 1) return '<1s';
+    const total = Math.round(seconds);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    if (m > 0) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+    return `${s}s`;
+}
+
+function resetVideoBuildEstimate(message) {
+    clearTimeout(_videoBuildEstimateTimer);
+    _videoBuildEstimateSeq++;
+    const el = document.getElementById('video-build-time-estimate');
+    if (el) {
+        el.innerHTML = `<span style="color: var(--text-secondary); font-size: 0.85rem;">${escapeHtml(message)}</span>`;
+    }
+}
+
+function scheduleVideoBuildEstimate() {
+    clearTimeout(_videoBuildEstimateTimer);
+    // Invalidate any in-flight response for an older selection.
+    _videoBuildEstimateSeq++;
+    _videoBuildEstimateTimer = setTimeout(updateVideoBuildEstimate, 250);
+}
+
+async function updateVideoBuildEstimate() {
+    const el = document.getElementById('video-build-time-estimate');
+    if (!el) return;
+    const jobId = parseInt(document.getElementById('process_job_id')?.value) || 0;
+    if (!jobId) {
+        resetVideoBuildEstimate('Select a job to estimate build time');
+        return;
+    }
+    const captureCount = window._lastRangeCount
+        || parseInt(document.getElementById('video_framerate')?.getAttribute('data-capture-count'))
+        || 0;
+    if (captureCount <= 0) {
+        el.innerHTML = `
+            <span class="build-time-estimate-value">0s</span>
+            <span style="color: var(--text-secondary); font-size: 0.8rem;">· no captures in the selected range</span>
+        `;
+        return;
+    }
+
+    const useRange = document.getElementById('use_range')?.checked;
+    const startInput = document.getElementById('video_start_datetime');
+    const endInput = document.getElementById('video_end_datetime');
+    if (useRange && (!startInput?.value || !endInput?.value)) {
+        resetVideoBuildEstimate('Select a time range to estimate build time');
+        return;
+    }
+
+    const payload = {
+        job_id: jobId,
+        quality: document.getElementById('video_quality')?.value || 'high',
+        encoder: document.getElementById('video_encoder')?.value || 'auto',
+        start_time: useRange ? datetimeLocalToISO(startInput.value) : null,
+        end_time: useRange ? datetimeLocalToISO(endInput.value) : null,
+        text_overlay: readOverlayConfig('build'),
+    };
+    const seq = _videoBuildEstimateSeq;
+    el.innerHTML = '<span style="color: var(--text-secondary); font-size: 0.85rem;">Estimating build time…</span>';
+    try {
+        const est = await apiRequest('/videos/build-estimate', { method: 'POST', body: payload });
+        if (seq !== _videoBuildEstimateSeq) return;
+        renderVideoBuildEstimate(est);
+    } catch (error) {
+        if (seq !== _videoBuildEstimateSeq) return;
+        console.error('Failed to estimate build time:', error);
+        el.innerHTML = '<span style="color: var(--text-secondary); font-size: 0.85rem;">Build time estimate unavailable</span>';
+    }
+}
+
+function renderVideoBuildEstimate(est) {
+    const el = document.getElementById('video-build-time-estimate');
+    if (!el) return;
+    if (!est || !est.frames) {
+        el.innerHTML = `
+            <span class="build-time-estimate-value">0s</span>
+            <span style="color: var(--text-secondary); font-size: 0.8rem;">· no captures in the selected range</span>
+        `;
+        return;
+    }
+    const parts = [`${Number(est.frames).toLocaleString()} frames`];
+    if (est.resolution) parts.push(String(est.resolution).replace('x', '×'));
+    if (est.variants > 1) parts.push(`${est.variants} videos`);
+    const detail = parts.join(' · ');
+    const calib = est.calibrated
+        ? ` title="Calibrated from ${Number(est.samples) || 0} recent build(s) on this server"`
+        : ' title="Rough estimate — no completed builds to calibrate from yet"';
+    el.innerHTML = `<span class="build-time-estimate-value"${calib}>~${escapeHtml(formatBuildTimeEstimate(est.estimated_seconds))}</span>
+        <span style="color: var(--text-secondary); font-size: 0.8rem;">· ${escapeHtml(detail)}</span>`;
 }
 
 // Debounce helper function
@@ -4952,6 +5068,7 @@ function initBuildOverlayForJob(job) {
 function initBuildOverlay() {
     mountOverlayWidget('build-overlay-container', 'build', {
         label: 'Add Text Overlay',
+        onChange: () => scheduleVideoBuildEstimate(),
     });
     if (window._overlayPreviewCaptureId) {
         _overlaySetBase('build', `${API_BASE}/captures/${window._overlayPreviewCaptureId}/image`, {
