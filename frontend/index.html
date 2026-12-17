@@ -156,6 +156,9 @@
                             <button type="button" class="btn btn-secondary btn-sm" id="wall-selector-btn" onclick="toggleWallSelector()" aria-haspopup="true" aria-expanded="false">
                                 Cameras <span class="wall-camera-count" id="wall-camera-count">0</span>
                             </button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="wall-edit-btn" onclick="toggleWallEditMode()" aria-pressed="false">Edit layout</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="wall-auto-btn" onclick="resetWallAutoLayout()" hidden title="Reset to automatic layout">Auto layout</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="wall-options-btn" onclick="toggleWallOptions()" aria-haspopup="true" aria-expanded="false">Display</button>
                             <button type="button" class="btn btn-secondary btn-sm" id="wall-fullscreen-btn" onclick="toggleWallFullscreen()">Fullscreen</button>
                         </div>
                         <div class="wall-selector-panel" id="wall-selector-panel" hidden>
@@ -167,6 +170,43 @@
                                 </div>
                             </div>
                             <div class="wall-selector-list" id="wall-selector-list"></div>
+                        </div>
+                        <div class="wall-options-panel" id="wall-options-panel" hidden>
+                            <div class="wall-selector-header">
+                                <span>Wall display</span>
+                            </div>
+                            <div class="wall-options-body">
+                                <label class="wall-option-row">
+                                    <span>Show camera labels</span>
+                                    <input type="checkbox" id="wall-option-labels" onchange="setWallOption('showLabels', this.checked)" checked>
+                                </label>
+                                <label class="wall-option-row">
+                                    <span>Snap to grid &amp; edges</span>
+                                    <input type="checkbox" id="wall-option-snap" onchange="setWallOption('snapGrid', this.checked)" checked>
+                                </label>
+                                <label class="wall-option-row">
+                                    <span>Refresh interval</span>
+                                    <select class="wall-option-select" id="wall-option-refresh" onchange="setWallOption('refreshSeconds', Number(this.value))">
+                                        <option value="5">5 s</option>
+                                        <option value="10">10 s</option>
+                                        <option value="15">15 s</option>
+                                        <option value="30">30 s</option>
+                                        <option value="60">60 s</option>
+                                    </select>
+                                </label>
+                                <label class="wall-option-row">
+                                    <span>Tile gap (auto layout)</span>
+                                    <select class="wall-option-select" id="wall-option-gap" onchange="setWallOption('gap', Number(this.value))">
+                                        <option value="0">None</option>
+                                        <option value="2">2 px</option>
+                                        <option value="4">4 px</option>
+                                        <option value="8">8 px</option>
+                                        <option value="12">12 px</option>
+                                        <option value="16">16 px</option>
+                                    </select>
+                                </label>
+                                <p class="wall-options-hint">Use <strong>Edit layout</strong> to drag cameras and resize them with the corner handle. Images always stay uncropped and unstretched.</p>
+                            </div>
                         </div>
                     </div>
                     <div class="wall-stage" id="wall-stage"></div>

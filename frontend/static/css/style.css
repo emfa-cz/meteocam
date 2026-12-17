@@ -6481,6 +6481,7 @@ body.wall-view-active #wall-view.view.active {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 0.75rem;
     min-height: 48px;
     padding: 0.4rem 0.75rem;
@@ -6514,8 +6515,13 @@ body.wall-view-active #wall-view.view.active {
 .wall-toolbar-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.4rem;
     flex-shrink: 0;
+}
+
+.wall-toolbar-actions [hidden] {
+    display: none;
 }
 
 .wall-camera-count {
@@ -6524,7 +6530,8 @@ body.wall-view-active #wall-view.view.active {
     color: var(--text-secondary);
 }
 
-.wall-selector-panel {
+.wall-selector-panel,
+.wall-options-panel {
     position: absolute;
     top: calc(100% + 0.35rem);
     right: 0.75rem;
@@ -6540,7 +6547,12 @@ body.wall-view-active #wall-view.view.active {
     overflow: hidden;
 }
 
-.wall-selector-panel[hidden] {
+.wall-options-panel {
+    width: min(20rem, calc(100vw - 1.5rem));
+}
+
+.wall-selector-panel[hidden],
+.wall-options-panel[hidden] {
     display: none;
 }
 
@@ -6605,6 +6617,48 @@ body.wall-view-active #wall-view.view.active {
     text-align: center;
     color: var(--text-secondary);
     font-size: 0.78rem;
+}
+
+.wall-options-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0.55rem 0.75rem 0.75rem;
+    overflow-y: auto;
+}
+
+.wall-option-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.35rem 0;
+    font-size: 0.8rem;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.wall-option-row input[type="checkbox"] {
+    accent-color: var(--primary-color);
+    flex-shrink: 0;
+}
+
+.wall-option-select {
+    background: var(--bg-color);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 0.25rem 0.4rem;
+    font-size: 0.78rem;
+}
+
+.wall-options-hint {
+    margin: 0.5rem 0 0;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    line-height: 1.45;
 }
 
 .wall-stage {
@@ -6694,6 +6748,60 @@ body.wall-view-active #wall-view.view.active {
     100% { opacity: 1; }
 }
 
+.wall-shell.wall-hide-labels .wall-tile-label {
+    display: none;
+}
+
+.wall-tile-resize {
+    display: none;
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 20px;
+    height: 20px;
+    z-index: 4;
+    touch-action: none;
+    cursor: nwse-resize;
+    background: linear-gradient(135deg, transparent 0 48%, rgba(255, 255, 255, 0.9) 48% 56%, transparent 56% 68%, rgba(255, 255, 255, 0.9) 68% 76%, transparent 76%);
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.85));
+}
+
+.wall-shell.wall-editing .wall-tile {
+    cursor: move;
+    touch-action: none;
+    outline: 1px solid rgba(109, 158, 255, 0.65);
+    outline-offset: -1px;
+}
+
+.wall-shell.wall-editing .wall-tile:hover {
+    outline-color: var(--primary-color);
+}
+
+.wall-shell.wall-editing .wall-tile-selected {
+    outline: 2px solid var(--primary-color);
+    outline-offset: -2px;
+    z-index: 10;
+}
+
+.wall-shell.wall-editing .wall-tile-dragging {
+    z-index: 30;
+    opacity: 0.92;
+}
+
+.wall-shell.wall-editing .wall-tile-image,
+.wall-shell.wall-editing .wall-tile-placeholder,
+.wall-shell.wall-editing .wall-tile-label {
+    pointer-events: none;
+}
+
+.wall-shell.wall-editing .wall-tile-resize {
+    display: block;
+}
+
+.wall-shell.wall-editing .wall-tile-resize:hover {
+    filter: drop-shadow(0 0 4px var(--primary-color));
+}
+
 .wall-empty {
     position: absolute;
     inset: 0;
@@ -6761,6 +6869,12 @@ body.wall-view-active #wall-view.view.active {
     pointer-events: auto;
 }
 
+/* Hide the pointer along with the toolbar while the kiosk wall is idle. */
+#wall-view:fullscreen .wall-shell:not(.wall-controls-visible):not(.wall-editing),
+#wall-view:-webkit-full-screen .wall-shell:not(.wall-controls-visible):not(.wall-editing) {
+    cursor: none;
+}
+
 @media (max-width: 720px) {
     .wall-status {
         display: none;
@@ -6774,11 +6888,23 @@ body.wall-view-active #wall-view.view.active {
         font-size: 0.9rem;
     }
 
-    .wall-selector-panel {
+    .wall-selector-panel,
+    .wall-options-panel {
         right: 0.5rem;
     }
 
     .wall-tile-label {
         padding: 0.3rem 0.4rem;
+    }
+}
+
+@media (max-width: 560px) {
+    .wall-toolbar-title {
+        display: none;
+    }
+
+    .wall-toolbar-actions {
+        width: 100%;
+        justify-content: flex-end;
     }
 }

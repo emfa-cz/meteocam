@@ -197,6 +197,16 @@ test('large walls take the polynomial path and still produce a valid layout', ()
     assertValidLayout(computeWallLayout(aspects, 1920, 1080, 4), aspects, 1920, 1080);
 });
 
+test('three landscape cameras span the full width without side bars', () => {
+    const aspects = [16 / 9, 16 / 9, 16 / 9];
+    const rects = computeWallLayout(aspects, 1920, 1080, 4);
+    assertValidLayout(rects, aspects, 1920, 1080);
+    const left = Math.min(...rects.map((r) => r.x));
+    const right = Math.max(...rects.map((r) => r.x + r.width));
+    assert.ok(near(left, 0, 0.01), `layout should start at the left edge, got ${left}`);
+    assert.ok(near(right, 1920, 0.01), `layout should reach the right edge, got ${right}`);
+});
+
 test('invalid aspect ratios fall back to 16:9 instead of NaN geometry', () => {
     const rects = computeWallLayout([0, -2, NaN], 1920, 1080, 4);
     assert.strictEqual(rects.length, 3);
@@ -209,6 +219,42 @@ test('invalid aspect ratios fall back to 16:9 instead of NaN geometry', () => {
 test('/wall routes to the wall view', () => {
     const route = sandbox.parseRoute('/wall');
     assert.strictEqual(route.view, 'wall');
+});
+
+test('custom layout rectangles are clamped into the stage and reject junk', () => {
+    const sanitize = sandbox.sanitizeWallRect;
+    assert.strictEqual(sanitize(null), null);
+    assert.strictEqual(sanitize({ x: NaN, y: 0, w: 0.5, h: 0.5 }), null);
+    assert.strictEqual(sanitize({ x: 0, y: 0, w: 0, h: 0.5 }), null);
+
+    const clamped = sanitize({ x: -2, y: 3, w: 5, h: 0.25 });
+    assert.ok(clamped && near(clamped.w, 1) && near(clamped.h, 0.25));
+    assert.ok(near(clamped.x, 0) && near(clamped.y, 0.75));
+
+    const shifted = sanitize({ x: 0.9, y: 0.9, w: 0.4, h: 0.3 });
+    assert.ok(shifted && near(shifted.x, 0.6) && near(shifted.y, 0.7));
+});
+
+test('drag snapping pulls tile edges to targets only within the threshold', () => {
+    const snapMove = sandbox.snapWallMove;
+    const targets = [0, 0.5, 1];
+    // Left edge is 0.01 away from 0.5; right edge / other targets are farther.
+    assert.ok(near(snapMove(0.51, 0.2, targets, 0.02), 0.5));
+    // Neither edge is within reach of a target.
+    assert.ok(near(snapMove(0.2, 0.08, [0, 0.6, 1], 0.02), 0.2));
+    // Outside the threshold nothing moves.
+    assert.ok(near(snapMove(0.4, 0.2, targets, 0.02), 0.4));
+});
+
+test('resize snapping matches far edges and respects min/max bounds', () => {
+    const snapResize = sandbox.snapWallResize;
+    const targets = [0, 0.5, 1];
+    // x=0.1, w=0.39 -> far edge 0.49 snaps to 0.5 -> w=0.4.
+    assert.ok(near(snapResize(0.1, 0.39, 0.06, 0.9, targets, 0.02), 0.4));
+    // A snap that would make the tile smaller than the minimum is ignored.
+    assert.ok(near(snapResize(0.1, 0.08, 0.06, 0.9, [0.12], 0.05), 0.08));
+    // A snap beyond the max size is ignored.
+    assert.ok(near(snapResize(0.1, 0.79, 0.06, 0.8, [0.95], 0.1), 0.79));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

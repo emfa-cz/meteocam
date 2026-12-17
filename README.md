@@ -955,8 +955,20 @@ each job captures a new frame.
   via `localStorage`, and newly created jobs join the wall automatically while
   every camera is selected.
 - **No cropping or stretching**: each snapshot keeps its own aspect ratio and
-  the layout picks the row arrangement that fills the screen best, centred
-  with dark margins if the frames don't exactly fit.
+  the layout picks the row arrangement that fills the screen best - preferring
+  layouts that span the full width - centred with dark margins only if the
+  frames can't fit without shrinking.
+- **Custom layouts**: click **Edit layout** to place cameras freely. Drag a tile
+  to move it, drag its bottom-right corner handle to resize it, and use the
+  arrow keys to nudge the selected tile (`Shift` for bigger steps). Tiles snap
+  to a grid and to the stage and neighbouring tile edges; turn snapping off in
+  **Display**. The custom arrangement is remembered per browser in
+  `localStorage`, and **Auto layout** resets it at any time. Newly selected jobs
+  split the largest tile so nothing overlaps; resizing never distorts or crops
+  the snapshot - it stays letterboxed inside its tile.
+- **Display options**: **Display** toggles camera labels and snapping, sets the
+  auto-refresh interval (5-60 s), and adjusts the gap used by the automatic
+  layout.
 - **TV / kiosk mode**: click **Fullscreen** (or use the browser's F11) for a
   chromeless wall. With the **Fullscreen** button the toolbar auto-hides and
   reappears when you move the mouse or touch the screen; press `Esc` to exit.

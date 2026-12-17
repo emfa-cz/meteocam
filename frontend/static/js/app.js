@@ -9798,14 +9798,33 @@ async function refreshDashboardViews() {
 // the available screen. The listing is polled so a tile swaps in a new frame as
 // soon as its job captures one, which makes the view usable as a TV/kiosk page.
 const WALL_STORAGE_KEY = 'meteocamWallSelectedJobIds';
-const WALL_POLL_MS = 5000;
-const WALL_GAP = 4;
+const WALL_LAYOUT_STORAGE_KEY = 'meteocamWallLayout';
+const WALL_OPTIONS_STORAGE_KEY = 'meteocamWallOptions';
+const WALL_DEFAULT_REFRESH_S = 5;
+const WALL_REFRESH_OPTIONS = [5, 10, 15, 30, 60];
+const WALL_GAP_OPTIONS = [0, 2, 4, 8, 12, 16];
+const WALL_DEFAULT_GAP = 4;
 const WALL_DEFAULT_ASPECT = 16 / 9;
 const WALL_CONTROLS_HIDE_MS = 4000;
+const WALL_EDIT_SNAP = 0.005; // 0.5% of the stage per edit step
+const WALL_MIN_RECT = 0.06;   // smallest tile width/height while resizing
+const WALL_SNAP_PX = 8;       // magnet distance to stage/other tile edges
 
 let _wallJobs = [];
 let _wallSelectedIds = null; // null means "all jobs", including jobs added later
 let _wallSelectionLoaded = false;
+let _wallPreferencesLoaded = false;
+let _wallLayoutMode = 'auto'; // 'auto' | 'custom'
+let _wallCustomRects = {};    // job id -> normalized { x, y, w, h }
+let _wallEditing = false;
+let _wallSelectedTileId = null;
+let _wallDrag = null;
+let _wallOptions = {
+    showLabels: true,
+    snapGrid: true,
+    refreshSeconds: WALL_DEFAULT_REFRESH_S,
+    gap: WALL_DEFAULT_GAP,
+};
 let _wallPollTimer = null;
 let _wallLayoutFrame = null;
 let _wallResizeObserver = null;
@@ -9813,6 +9832,7 @@ let _wallTiles = new Map();
 let _wallAspects = new Map();
 let _wallSelectorSignature = null;
 let _wallSelectorOpen = false;
+let _wallOptionsOpen = false;
 let _wallControlsHideTimer = null;
 let _wallListenersAttached = false;
 
@@ -9821,9 +9841,10 @@ let _wallListenersAttached = false;
  *
  * Images are kept in their given order and grouped into rows. A row is
  * justified to the full available width, so its height follows from the sum of
- * its aspect ratios. The returned partition is the one whose images cover the
- * most screen area; if the ideal rows overflow, the whole block is scaled down
- * uniformly and centred.
+ * its aspect ratios. Among partitions that fit the stage height, the one whose
+ * images cover the most screen area is chosen -- these keep every row flush to
+ * the full width (no side bars). If no partition fits, the whole block is
+ * scaled down uniformly and centred.
  *
  * Returns one { x, y, width, height } rectangle per aspect ratio, in the same
  * order. Pure function (no DOM) so the layout can be unit-tested.
@@ -9874,6 +9895,14 @@ function computeWallLayout(aspects, width, height, gap = 0) {
         if (!candidate) return;
         if (!best) {
             best = candidate;
+            return;
+        }
+        // A layout that fits without shrinking spans the full stage width;
+        // always prefer that over a scaled-down block with side bars.
+        const candidateFits = candidate.scale >= 1 - 1e-9;
+        const bestFits = best.scale >= 1 - 1e-9;
+        if (candidateFits !== bestFits) {
+            if (candidateFits) best = candidate;
             return;
         }
         const diff = candidate.score - best.score;
@@ -9976,6 +10005,174 @@ function computeWallLayout(aspects, width, height, gap = 0) {
     return rects;
 }
 
+/**
+ * Clamp a stored custom tile rectangle to the normalized stage (0..1).
+ * Returns null when the input is not a valid rectangle.
+ */
+function sanitizeWallRect(rect) {
+    if (!rect || typeof rect !== 'object') return null;
+    const x = Number(rect.x);
+    const y = Number(rect.y);
+    const w = Number(rect.w);
+    const h = Number(rect.h);
+    if (![x, y, w, h].every(Number.isFinite)) return null;
+    if (w <= 0 || h <= 0) return null;
+    const width = Math.min(1, Math.max(0.001, w));
+    const height = Math.min(1, Math.max(0.001, h));
+    return {
+        x: Math.min(1 - width, Math.max(0, x)),
+        y: Math.min(1 - height, Math.max(0, y)),
+        w: width,
+        h: height,
+    };
+}
+
+/** Snap a moving tile edge to the stage or another tile, within threshold. */
+function snapWallMove(value, size, targets, threshold) {
+    let best = value;
+    let bestDist = threshold + 1e-9;
+    for (const edge of [value, value + size]) {
+        for (const target of targets) {
+            const delta = target - edge;
+            const dist = Math.abs(delta);
+            if (dist <= threshold && dist < bestDist) {
+                bestDist = dist;
+                best = value + delta;
+            }
+        }
+    }
+    return best;
+}
+
+/** Snap a resizing tile's far edge to another edge, within threshold. */
+function snapWallResize(start, size, minSize, maxSize, targets, threshold) {
+    let best = size;
+    let bestDist = threshold + 1e-9;
+    const end = start + size;
+    for (const target of targets) {
+        const delta = target - end;
+        const dist = Math.abs(delta);
+        const candidate = target - start;
+        if (dist <= threshold && dist < bestDist
+            && candidate >= minSize && candidate <= maxSize) {
+            bestDist = dist;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+function loadWallPreferences() {
+    if (_wallPreferencesLoaded) return;
+    _wallPreferencesLoaded = true;
+
+    try {
+        const rawOptions = localStorage.getItem(WALL_OPTIONS_STORAGE_KEY);
+        if (rawOptions != null) {
+            const parsed = JSON.parse(rawOptions);
+            if (parsed && typeof parsed === 'object') {
+                if (typeof parsed.showLabels === 'boolean') _wallOptions.showLabels = parsed.showLabels;
+                if (typeof parsed.snapGrid === 'boolean') _wallOptions.snapGrid = parsed.snapGrid;
+                if (WALL_REFRESH_OPTIONS.includes(Number(parsed.refreshSeconds))) {
+                    _wallOptions.refreshSeconds = Number(parsed.refreshSeconds);
+                }
+                if (WALL_GAP_OPTIONS.includes(Number(parsed.gap))) {
+                    _wallOptions.gap = Number(parsed.gap);
+                }
+            }
+        }
+    } catch (e) {
+        // Ignore corrupt options and keep the defaults.
+    }
+
+    try {
+        const rawLayout = localStorage.getItem(WALL_LAYOUT_STORAGE_KEY);
+        if (rawLayout != null) {
+            const parsed = JSON.parse(rawLayout);
+            if (parsed && parsed.mode === 'custom' && parsed.rects && typeof parsed.rects === 'object') {
+                const rects = {};
+                Object.keys(parsed.rects).forEach((key) => {
+                    const jobId = Number(key);
+                    if (!Number.isFinite(jobId)) return;
+                    const rect = sanitizeWallRect(parsed.rects[key]);
+                    if (rect) rects[jobId] = rect;
+                });
+                _wallCustomRects = rects;
+                _wallLayoutMode = 'custom';
+            }
+        }
+    } catch (e) {
+        _wallLayoutMode = 'auto';
+        _wallCustomRects = {};
+    }
+}
+
+function saveWallOptions() {
+    try {
+        localStorage.setItem(WALL_OPTIONS_STORAGE_KEY, JSON.stringify(_wallOptions));
+    } catch (e) {
+        // Storage may be unavailable (private mode); options still work for the session.
+    }
+}
+
+function saveWallLayout() {
+    try {
+        if (_wallLayoutMode !== 'custom') {
+            localStorage.removeItem(WALL_LAYOUT_STORAGE_KEY);
+            return;
+        }
+        const rects = {};
+        Object.keys(_wallCustomRects).forEach((jobId) => {
+            rects[jobId] = _wallCustomRects[jobId];
+        });
+        localStorage.setItem(WALL_LAYOUT_STORAGE_KEY, JSON.stringify({ mode: 'custom', rects }));
+    } catch (e) {
+        // See saveWallOptions().
+    }
+}
+
+function syncWallOptionsControls() {
+    const labels = document.getElementById('wall-option-labels');
+    if (labels) labels.checked = !!_wallOptions.showLabels;
+    const snap = document.getElementById('wall-option-snap');
+    if (snap) snap.checked = !!_wallOptions.snapGrid;
+    const refresh = document.getElementById('wall-option-refresh');
+    if (refresh) refresh.value = String(_wallOptions.refreshSeconds);
+    const gap = document.getElementById('wall-option-gap');
+    if (gap) gap.value = String(_wallOptions.gap);
+}
+
+function applyWallOptions() {
+    const shell = document.getElementById('wall-shell');
+    if (shell) shell.classList.toggle('wall-hide-labels', !_wallOptions.showLabels);
+    syncWallOptionsControls();
+}
+
+function setWallOption(key, value) {
+    loadWallPreferences();
+    if (key === 'showLabels') {
+        _wallOptions.showLabels = Boolean(value);
+        applyWallOptions();
+    } else if (key === 'snapGrid') {
+        _wallOptions.snapGrid = Boolean(value);
+    } else if (key === 'refreshSeconds') {
+        const n = Number(value);
+        if (!WALL_REFRESH_OPTIONS.includes(n)) return;
+        _wallOptions.refreshSeconds = n;
+        if (_wallPollTimer) startWallPoll();
+    } else if (key === 'gap') {
+        const n = Number(value);
+        if (!WALL_GAP_OPTIONS.includes(n)) return;
+        _wallOptions.gap = n;
+        if (_wallLayoutMode === 'auto') scheduleWallLayout();
+    } else {
+        return;
+    }
+    saveWallOptions();
+    syncWallOptionsControls();
+    updateWallToolbar();
+}
+
 function loadWallSelection() {
     if (_wallSelectionLoaded) return;
     _wallSelectionLoaded = true;
@@ -10014,7 +10211,9 @@ function getSelectedWallJobs() {
 
 async function loadWall() {
     loadWallSelection();
+    loadWallPreferences();
     attachWallListeners();
+    applyWallOptions();
     setupWallResizeObserver();
     startWallPoll();
     await refreshWall();
@@ -10027,9 +10226,17 @@ async function refreshWall() {
         _wallJobs = Array.isArray(jobs) ? jobs : [];
 
         const knownIds = new Set(_wallJobs.map(job => job.id));
+        let layoutChanged = false;
         for (const jobId of [..._wallAspects.keys()]) {
             if (!knownIds.has(jobId)) _wallAspects.delete(jobId);
         }
+        for (const jobId of Object.keys(_wallCustomRects)) {
+            if (!knownIds.has(Number(jobId))) {
+                delete _wallCustomRects[jobId];
+                layoutChanged = true;
+            }
+        }
+        if (layoutChanged) saveWallLayout();
 
         renderWallSelector();
         syncWallTiles();
@@ -10048,7 +10255,7 @@ function startWallPoll() {
             return;
         }
         refreshWall();
-    }, WALL_POLL_MS);
+    }, _wallOptions.refreshSeconds * 1000);
 }
 
 function stopWallPoll() {
@@ -10061,6 +10268,13 @@ function stopWallPoll() {
 function stopWall() {
     stopWallPoll();
     closeWallSelector();
+    closeWallOptions();
+    cancelWallDrag();
+    _wallEditing = false;
+    _wallSelectedTileId = null;
+    for (const tile of _wallTiles.values()) {
+        tile.classList.remove('wall-tile-selected', 'wall-tile-dragging');
+    }
 
     if (_wallLayoutFrame != null) {
         if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(_wallLayoutFrame);
@@ -10074,7 +10288,7 @@ function stopWall() {
     }
 
     const shell = document.getElementById('wall-shell');
-    if (shell) shell.classList.remove('wall-controls-visible');
+    if (shell) shell.classList.remove('wall-controls-visible', 'wall-editing');
 
     if (document.fullscreenElement && document.exitFullscreen) {
         const view = document.getElementById('wall-view');
@@ -10096,16 +10310,66 @@ function attachWallListeners() {
     document.addEventListener('mousemove', onWallFullscreenActivity);
     document.addEventListener('touchstart', onWallFullscreenActivity, { passive: true });
     document.addEventListener('click', (e) => {
-        if (!_wallSelectorOpen) return;
-        const panel = document.getElementById('wall-selector-panel');
-        const button = document.getElementById('wall-selector-btn');
-        if (panel && !panel.contains(e.target) && button && !button.contains(e.target)) {
-            closeWallSelector();
+        if (_wallSelectorOpen) {
+            const panel = document.getElementById('wall-selector-panel');
+            const button = document.getElementById('wall-selector-btn');
+            if (panel && !panel.contains(e.target) && button && !button.contains(e.target)) {
+                closeWallSelector();
+            }
+        }
+        if (_wallOptionsOpen) {
+            const panel = document.getElementById('wall-options-panel');
+            const button = document.getElementById('wall-options-btn');
+            if (panel && !panel.contains(e.target) && button && !button.contains(e.target)) {
+                closeWallOptions();
+            }
         }
     });
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && _wallSelectorOpen) closeWallSelector();
+        const tag = e.target && e.target.tagName;
+        const inField = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+
+        if (e.key === 'Escape') {
+            if (_wallSelectorOpen) {
+                closeWallSelector();
+                return;
+            }
+            if (_wallOptionsOpen) {
+                closeWallOptions();
+                return;
+            }
+            if (_wallEditing && !isWallFullscreenActive()) {
+                setWallEditMode(false);
+                return;
+            }
+        }
+
+        if (inField || !_wallEditing || _wallSelectedTileId == null) return;
+        const rect = _wallCustomRects[_wallSelectedTileId];
+        if (!rect) return;
+        let dx = 0;
+        let dy = 0;
+        const step = WALL_EDIT_SNAP * (e.shiftKey ? 4 : 1);
+        if (e.key === 'ArrowLeft') dx = -step;
+        else if (e.key === 'ArrowRight') dx = step;
+        else if (e.key === 'ArrowUp') dy = -step;
+        else if (e.key === 'ArrowDown') dy = step;
+        else return;
+        e.preventDefault();
+        const x = Math.min(1 - rect.w, Math.max(0, rect.x + dx));
+        const y = Math.min(1 - rect.h, Math.max(0, rect.y + dy));
+        if (x !== rect.x || y !== rect.y) {
+            _wallCustomRects[_wallSelectedTileId] = { x, y, w: rect.w, h: rect.h };
+            saveWallLayout();
+            layoutWall();
+        }
     });
+
+    const stage = document.getElementById('wall-stage');
+    if (stage) stage.addEventListener('pointerdown', onWallTilePointerDown);
+    window.addEventListener('pointermove', onWallTilePointerMove);
+    window.addEventListener('pointerup', (e) => endWallDrag(e, false));
+    window.addEventListener('pointercancel', (e) => endWallDrag(e, true));
 }
 
 function setupWallResizeObserver() {
@@ -10129,10 +10393,18 @@ function showWallControlsTemporarily() {
     if (!shell) return;
 
     shell.classList.add('wall-controls-visible');
-    if (_wallControlsHideTimer) clearTimeout(_wallControlsHideTimer);
+    if (_wallControlsHideTimer) {
+        clearTimeout(_wallControlsHideTimer);
+        _wallControlsHideTimer = null;
+    }
+    // Keep the toolbar up while the user is editing, choosing cameras or
+    // changing display options; closing those restarts the auto-hide timer.
+    if (_wallSelectorOpen || _wallOptionsOpen || _wallEditing) return;
     _wallControlsHideTimer = setTimeout(() => {
         _wallControlsHideTimer = null;
-        if (!_wallSelectorOpen) shell.classList.remove('wall-controls-visible');
+        if (!_wallSelectorOpen && !_wallOptionsOpen && !_wallEditing) {
+            shell.classList.remove('wall-controls-visible');
+        }
     }, WALL_CONTROLS_HIDE_MS);
 }
 
@@ -10154,6 +10426,7 @@ function onWallFullscreenChange() {
         }
         if (shell) shell.classList.remove('wall-controls-visible');
         closeWallSelector();
+        closeWallOptions();
     }
 
     updateWallFullscreenButton();
@@ -10188,6 +10461,7 @@ function openWallSelector() {
     const panel = document.getElementById('wall-selector-panel');
     const button = document.getElementById('wall-selector-btn');
     if (!panel || !button) return;
+    if (_wallOptionsOpen) closeWallOptions();
     _wallSelectorOpen = true;
     panel.hidden = false;
     button.setAttribute('aria-expanded', 'true');
@@ -10207,6 +10481,32 @@ function closeWallSelector() {
 function toggleWallSelector() {
     if (_wallSelectorOpen) closeWallSelector();
     else openWallSelector();
+}
+
+function openWallOptions() {
+    const panel = document.getElementById('wall-options-panel');
+    const button = document.getElementById('wall-options-btn');
+    if (!panel || !button) return;
+    if (_wallSelectorOpen) closeWallSelector();
+    _wallOptionsOpen = true;
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    syncWallOptionsControls();
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function closeWallOptions() {
+    const panel = document.getElementById('wall-options-panel');
+    const button = document.getElementById('wall-options-btn');
+    if (panel) panel.hidden = true;
+    if (button) button.setAttribute('aria-expanded', 'false');
+    _wallOptionsOpen = false;
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function toggleWallOptions() {
+    if (_wallOptionsOpen) closeWallOptions();
+    else openWallOptions();
 }
 
 function renderWallSelector(force = false) {
@@ -10270,6 +10570,291 @@ function selectNoWallJobs() {
     updateWallToolbar();
 }
 
+function seedWallCustomRectsFromAuto() {
+    const jobs = getSelectedWallJobs();
+    const stage = document.getElementById('wall-stage');
+    const width = stage && stage.clientWidth > 0 ? stage.clientWidth : 1600;
+    const height = stage && stage.clientHeight > 0 ? stage.clientHeight : 900;
+    const rects = computeWallLayout(
+        jobs.map(job => _wallAspects.get(job.id) || WALL_DEFAULT_ASPECT),
+        width,
+        height,
+        _wallOptions.gap,
+    );
+    jobs.forEach((job, index) => {
+        const rect = rects[index];
+        if (!rect) return;
+        const normalized = sanitizeWallRect({
+            x: rect.x / width,
+            y: rect.y / height,
+            w: rect.width / width,
+            h: rect.height / height,
+        });
+        if (normalized) _wallCustomRects[job.id] = normalized;
+    });
+}
+
+/**
+ * Make sure every selected job has a custom rectangle. Newly selected jobs
+ * split the largest existing tile in half so they never land on top of a
+ * neighbour or force the user's other arrangements to be thrown away.
+ */
+function ensureWallCustomRects(jobs) {
+    if (!jobs.length) return false;
+    const missing = jobs.filter(job => !_wallCustomRects[job.id]);
+    if (!missing.length) return false;
+
+    if (!Object.keys(_wallCustomRects).length) {
+        seedWallCustomRectsFromAuto();
+        return true;
+    }
+
+    const stage = document.getElementById('wall-stage');
+    const stageAspect = (stage && stage.clientWidth > 0 && stage.clientHeight > 0)
+        ? stage.clientWidth / stage.clientHeight
+        : 16 / 9;
+
+    for (const job of missing) {
+        let targetId = null;
+        let target = null;
+        for (const key of Object.keys(_wallCustomRects)) {
+            const rect = _wallCustomRects[key];
+            if (!rect) continue;
+            if (!target || rect.w * rect.h > target.w * target.h) {
+                target = rect;
+                targetId = key;
+            }
+        }
+        if (!target) {
+            _wallCustomRects[job.id] = { x: 0, y: 0, w: 1, h: 1 };
+            continue;
+        }
+        if (target.w * stageAspect >= target.h) {
+            const half = target.w / 2;
+            _wallCustomRects[targetId] = { x: target.x, y: target.y, w: half, h: target.h };
+            _wallCustomRects[job.id] = { x: target.x + half, y: target.y, w: half, h: target.h };
+        } else {
+            const half = target.h / 2;
+            _wallCustomRects[targetId] = { x: target.x, y: target.y, w: target.w, h: half };
+            _wallCustomRects[job.id] = { x: target.x, y: target.y + half, w: target.w, h: half };
+        }
+    }
+    return true;
+}
+
+function selectWallTile(jobId) {
+    _wallSelectedTileId = jobId;
+    _wallTiles.forEach((tile, id) => {
+        tile.classList.toggle('wall-tile-selected', _wallEditing && id === jobId);
+    });
+}
+
+function setWallEditMode(editing) {
+    _wallEditing = editing;
+    if (!editing) {
+        _wallSelectedTileId = null;
+        cancelWallDrag();
+        _wallTiles.forEach((tile) => {
+            tile.classList.remove('wall-tile-selected', 'wall-tile-dragging');
+        });
+    }
+    const shell = document.getElementById('wall-shell');
+    if (shell) shell.classList.toggle('wall-editing', editing);
+    layoutWall();
+    updateWallToolbar();
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function toggleWallEditMode() {
+    if (_wallEditing) {
+        setWallEditMode(false);
+        return;
+    }
+    loadWallSelection();
+    loadWallPreferences();
+    const jobs = getSelectedWallJobs();
+    if (!jobs.length) {
+        showNotification('Select at least one camera before editing the layout', 'error');
+        return;
+    }
+    if (_wallLayoutMode !== 'custom') {
+        _wallCustomRects = {};
+        _wallLayoutMode = 'custom';
+        seedWallCustomRectsFromAuto();
+    } else {
+        ensureWallCustomRects(jobs);
+    }
+    saveWallLayout();
+    setWallEditMode(true);
+}
+
+function resetWallAutoLayout() {
+    _wallLayoutMode = 'auto';
+    _wallCustomRects = {};
+    _wallEditing = false;
+    _wallSelectedTileId = null;
+    cancelWallDrag();
+    const shell = document.getElementById('wall-shell');
+    if (shell) shell.classList.remove('wall-editing');
+    _wallTiles.forEach((tile) => {
+        tile.classList.remove('wall-tile-selected', 'wall-tile-dragging');
+    });
+    saveWallLayout();
+    layoutWall();
+    updateWallToolbar();
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function getWallSnapTargets(excludeJobId) {
+    const xs = [0, 1];
+    const ys = [0, 1];
+    Object.keys(_wallCustomRects).forEach((key) => {
+        if (Number(key) === excludeJobId) return;
+        const rect = _wallCustomRects[key];
+        if (!rect) return;
+        xs.push(rect.x, rect.x + rect.w);
+        ys.push(rect.y, rect.y + rect.h);
+    });
+    return { xs, ys };
+}
+
+function cancelWallDrag() {
+    if (!_wallDrag) return;
+    const drag = _wallDrag;
+    const tile = _wallTiles.get(drag.jobId);
+    if (tile) {
+        tile.classList.remove('wall-tile-dragging');
+        try {
+            if (tile.hasPointerCapture && tile.hasPointerCapture(drag.pointerId)) {
+                tile.releasePointerCapture(drag.pointerId);
+            }
+        } catch (e) { /* pointer capture already gone */ }
+    }
+    _wallDrag = null;
+}
+
+function endWallDrag(e, cancelled) {
+    if (!_wallDrag) return;
+    if (e && e.pointerId != null && e.pointerId !== _wallDrag.pointerId) return;
+    const drag = _wallDrag;
+    const tile = _wallTiles.get(drag.jobId);
+    if (tile) {
+        tile.classList.remove('wall-tile-dragging');
+        try {
+            if (tile.hasPointerCapture && tile.hasPointerCapture(drag.pointerId)) {
+                tile.releasePointerCapture(drag.pointerId);
+            }
+        } catch (err) { /* ignore */ }
+    }
+    _wallDrag = null;
+    if (cancelled) {
+        _wallCustomRects[drag.jobId] = { ...drag.orig };
+        layoutWall();
+    } else if (drag.moved) {
+        saveWallLayout();
+    }
+}
+
+function onWallTilePointerDown(e) {
+    if (!_wallEditing || currentView !== 'wall') return;
+    if (e.button != null && e.button !== 0) return;
+    const target = e.target;
+    const tile = target && target.closest ? target.closest('.wall-tile') : null;
+    if (!tile) return;
+
+    const jobId = Number(tile.dataset.jobId);
+    if (!Number.isFinite(jobId)) return;
+
+    loadWallPreferences();
+    if (_wallLayoutMode !== 'custom') {
+        _wallLayoutMode = 'custom';
+        seedWallCustomRectsFromAuto();
+        saveWallLayout();
+    } else if (!_wallCustomRects[jobId]) {
+        ensureWallCustomRects(getSelectedWallJobs());
+        saveWallLayout();
+    }
+    const rect = _wallCustomRects[jobId];
+    const stage = document.getElementById('wall-stage');
+    if (!rect || !stage) return;
+    const bounds = stage.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+
+    const action = target.closest('.wall-tile-resize') ? 'resize' : 'move';
+    e.preventDefault();
+    selectWallTile(jobId);
+    cancelWallDrag();
+    _wallDrag = {
+        jobId,
+        action,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        stageWidth: bounds.width,
+        stageHeight: bounds.height,
+        orig: { ...rect },
+        moved: false,
+    };
+    tile.classList.add('wall-tile-dragging');
+    try {
+        if (tile.setPointerCapture && e.pointerId != null) tile.setPointerCapture(e.pointerId);
+    } catch (err) { /* capture is a nice-to-have */ }
+}
+
+function onWallTilePointerMove(e) {
+    if (!_wallDrag || !_wallEditing) return;
+    if (e.pointerId != null && e.pointerId !== _wallDrag.pointerId) return;
+    const drag = _wallDrag;
+    const dx = (e.clientX - drag.startX) / drag.stageWidth;
+    const dy = (e.clientY - drag.startY) / drag.stageHeight;
+    const snapOn = !!_wallOptions.snapGrid;
+    const snapStep = WALL_EDIT_SNAP;
+
+    if (drag.action === 'move') {
+        let x = drag.orig.x + dx;
+        let y = drag.orig.y + dy;
+        x = Math.min(1 - drag.orig.w, Math.max(0, x));
+        y = Math.min(1 - drag.orig.h, Math.max(0, y));
+        if (snapOn) {
+            x = Math.round(x / snapStep) * snapStep;
+            y = Math.round(y / snapStep) * snapStep;
+            const targets = getWallSnapTargets(drag.jobId);
+            x = snapWallMove(x, drag.orig.w, targets.xs, WALL_SNAP_PX / drag.stageWidth);
+            y = snapWallMove(y, drag.orig.h, targets.ys, WALL_SNAP_PX / drag.stageHeight);
+            x = Math.min(1 - drag.orig.w, Math.max(0, x));
+            y = Math.min(1 - drag.orig.h, Math.max(0, y));
+        }
+        _wallCustomRects[drag.jobId] = { x, y, w: drag.orig.w, h: drag.orig.h };
+    } else {
+        let w = drag.orig.w + dx;
+        let h = drag.orig.h + dy;
+        const maxW = 1 - drag.orig.x;
+        const maxH = 1 - drag.orig.y;
+        w = Math.min(maxW, Math.max(WALL_MIN_RECT, w));
+        h = Math.min(maxH, Math.max(WALL_MIN_RECT, h));
+        if (snapOn) {
+            w = Math.round(w / snapStep) * snapStep;
+            h = Math.round(h / snapStep) * snapStep;
+            w = Math.min(maxW, Math.max(WALL_MIN_RECT, w));
+            h = Math.min(maxH, Math.max(WALL_MIN_RECT, h));
+            const targets = getWallSnapTargets(drag.jobId);
+            w = snapWallResize(
+                drag.orig.x, w, WALL_MIN_RECT, maxW,
+                targets.xs, WALL_SNAP_PX / drag.stageWidth
+            );
+            h = snapWallResize(
+                drag.orig.y, h, WALL_MIN_RECT, maxH,
+                targets.ys, WALL_SNAP_PX / drag.stageHeight
+            );
+            w = Math.min(maxW, Math.max(WALL_MIN_RECT, w));
+            h = Math.min(maxH, Math.max(WALL_MIN_RECT, h));
+        }
+        _wallCustomRects[drag.jobId] = { x: drag.orig.x, y: drag.orig.y, w, h };
+    }
+    drag.moved = true;
+    layoutWall();
+}
+
 function updateWallToolbar() {
     const selected = getSelectedWallJobs();
     const count = document.getElementById('wall-camera-count');
@@ -10277,10 +10862,25 @@ function updateWallToolbar() {
 
     const status = document.getElementById('wall-status');
     if (status) {
-        status.textContent = _wallJobs.length
-            ? `Showing ${selected.length} of ${_wallJobs.length} cameras · auto-refresh every ${WALL_POLL_MS / 1000} s`
-            : 'No cameras configured';
+        if (_wallEditing) {
+            status.textContent = 'Drag a camera to move it · drag its corner handle to resize · changes save automatically';
+        } else if (_wallJobs.length) {
+            status.textContent = `Showing ${selected.length} of ${_wallJobs.length} cameras · auto-refresh every ${_wallOptions.refreshSeconds} s`;
+        } else {
+            status.textContent = 'No cameras configured';
+        }
     }
+
+    const editButton = document.getElementById('wall-edit-btn');
+    if (editButton) {
+        editButton.textContent = _wallEditing ? 'Done' : 'Edit layout';
+        editButton.classList.toggle('btn-accent', _wallEditing);
+        editButton.classList.toggle('btn-secondary', !_wallEditing);
+        editButton.setAttribute('aria-pressed', _wallEditing ? 'true' : 'false');
+    }
+
+    const autoButton = document.getElementById('wall-auto-btn');
+    if (autoButton) autoButton.hidden = _wallLayoutMode !== 'custom';
 }
 
 function createWallTile() {
@@ -10297,7 +10897,8 @@ function createWallTile() {
         <div class="wall-tile-label">
             <span class="wall-tile-name"></span>
             <span class="wall-tile-time"></span>
-        </div>`;
+        </div>
+        <div class="wall-tile-resize" title="Drag to resize" aria-hidden="true"></div>`;
     return tile;
 }
 
@@ -10313,6 +10914,9 @@ function syncWallTiles() {
             tile.remove();
             _wallTiles.delete(jobId);
         }
+    }
+    if (_wallSelectedTileId != null && !selectedIds.has(_wallSelectedTileId)) {
+        _wallSelectedTileId = null;
     }
 
     selected.forEach(job => {
@@ -10478,11 +11082,24 @@ function layoutWall() {
     const height = stage.clientHeight;
     if (!jobs.length || width <= 0 || height <= 0) return;
 
+    if (_wallLayoutMode === 'custom') {
+        if (ensureWallCustomRects(jobs)) saveWallLayout();
+        jobs.forEach((job) => {
+            const tile = _wallTiles.get(job.id);
+            const rect = _wallCustomRects[job.id];
+            if (!tile || !rect) return;
+            tile.style.transform = `translate(${rect.x * width}px, ${rect.y * height}px)`;
+            tile.style.width = `${rect.w * width}px`;
+            tile.style.height = `${rect.h * height}px`;
+        });
+        return;
+    }
+
     const rects = computeWallLayout(
         jobs.map(job => _wallAspects.get(job.id) || WALL_DEFAULT_ASPECT),
         width,
         height,
-        WALL_GAP,
+        _wallOptions.gap,
     );
 
     jobs.forEach((job, index) => {
