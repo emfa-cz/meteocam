@@ -972,6 +972,10 @@ each job captures a new frame.
   display, or use **All** / **None**. The selection is saved to your user account
   on the server, so it is shared across your browsers and devices, and newly
   created jobs join the wall automatically while every camera is selected.
+- **Single camera view**: click a camera tile to show just that camera full-view
+  on the wall (still refreshing automatically, and it works in fullscreen too).
+  Click the camera again, or press `Esc`, to return to all selected cameras.
+  Clicking tiles does not toggle this while **Edit layout** is active.
 - **No cropping or stretching**: each snapshot keeps its own aspect ratio and
   the layout picks the row arrangement that fills the screen best - preferring
   layouts that span the full width - centred with dark margins only if the

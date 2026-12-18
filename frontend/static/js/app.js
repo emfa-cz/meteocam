@@ -9986,6 +9986,7 @@ let _wallCustomRects = {};    // job id -> normalized { x, y, w, h } within that
 let _wallEditing = false;
 let _wallSelectedTileId = null;
 let _wallDrag = null;
+let _wallFocusedJobId = null; // non-null while one camera is shown full-view
 let _wallOptions = {
     showLabels: true,
     snapGrid: true,
@@ -10640,8 +10641,9 @@ function stopWall() {
     cancelWallDrag();
     _wallEditing = false;
     _wallSelectedTileId = null;
+    _wallFocusedJobId = null;
     for (const tile of _wallTiles.values()) {
-        tile.classList.remove('wall-tile-selected', 'wall-tile-dragging');
+        tile.classList.remove('wall-tile-selected', 'wall-tile-dragging', 'wall-tile-focused');
     }
 
     if (_wallLayoutFrame != null) {
@@ -10656,7 +10658,7 @@ function stopWall() {
     }
 
     const shell = document.getElementById('wall-shell');
-    if (shell) shell.classList.remove('wall-controls-visible', 'wall-editing');
+    if (shell) shell.classList.remove('wall-controls-visible', 'wall-editing', 'wall-focus');
 
     if (document.fullscreenElement && document.exitFullscreen) {
         const view = document.getElementById('wall-view');
@@ -10710,6 +10712,10 @@ function attachWallListeners() {
                 setWallEditMode(false);
                 return;
             }
+            if (_wallFocusedJobId != null && !isWallFullscreenActive()) {
+                setWallFocusedJob(null);
+                return;
+            }
         }
 
         if (inField || !_wallEditing || _wallSelectedTileId == null) return;
@@ -10734,7 +10740,10 @@ function attachWallListeners() {
     });
 
     const stage = document.getElementById('wall-stage');
-    if (stage) stage.addEventListener('pointerdown', onWallTilePointerDown);
+    if (stage) {
+        stage.addEventListener('pointerdown', onWallTilePointerDown);
+        stage.addEventListener('click', onWallStageClick);
+    }
     window.addEventListener('pointermove', onWallTilePointerMove);
     window.addEventListener('pointerup', (e) => endWallDrag(e, false));
     window.addEventListener('pointercancel', (e) => endWallDrag(e, true));
@@ -11017,7 +11026,51 @@ function selectWallTile(jobId) {
     });
 }
 
+function applyWallFocusState() {
+    const shell = document.getElementById('wall-shell');
+    if (shell) shell.classList.toggle('wall-focus', _wallFocusedJobId != null);
+    _wallTiles.forEach((tile, id) => {
+        tile.classList.toggle('wall-tile-focused', _wallFocusedJobId != null && id === _wallFocusedJobId);
+    });
+}
+
+function setWallFocusedJob(jobId) {
+    const nextId = jobId == null ? null : Number(jobId);
+    const normalized = Number.isFinite(nextId) ? nextId : null;
+    if (normalized === _wallFocusedJobId) return;
+    _wallFocusedJobId = normalized;
+    if (_wallFocusedJobId != null) {
+        // Focusing is a viewing mode; leave layout editing and floating panels.
+        if (_wallEditing) setWallEditMode(false);
+        closeWallSelector();
+        closeWallOptions();
+    }
+    applyWallFocusState();
+    layoutWall();
+    updateWallToolbar();
+    if (isWallFullscreenActive()) showWallControlsTemporarily();
+}
+
+function toggleWallTileFocus(jobId) {
+    if (_wallFocusedJobId === jobId) setWallFocusedJob(null);
+    else setWallFocusedJob(jobId);
+}
+
+function onWallStageClick(e) {
+    if (currentView !== 'wall' || _wallEditing) return;
+    const target = e.target;
+    const tile = target && target.closest ? target.closest('.wall-tile') : null;
+    if (!tile || !tile.dataset.jobId) return;
+    const jobId = Number(tile.dataset.jobId);
+    if (!Number.isFinite(jobId)) return;
+    toggleWallTileFocus(jobId);
+}
+
 function setWallEditMode(editing) {
+    if (editing && _wallFocusedJobId != null) {
+        _wallFocusedJobId = null;
+        applyWallFocusState();
+    }
     _wallEditing = editing;
     if (!editing) {
         _wallSelectedTileId = null;
@@ -11062,6 +11115,8 @@ function resetWallAutoLayout() {
     _wallLayoutAspect = getWallStageAspect();
     _wallEditing = false;
     _wallSelectedTileId = null;
+    _wallFocusedJobId = null;
+    applyWallFocusState();
     cancelWallDrag();
     const shell = document.getElementById('wall-shell');
     if (shell) shell.classList.remove('wall-editing');
@@ -11235,6 +11290,9 @@ function updateWallToolbar() {
     if (status) {
         if (_wallEditing) {
             status.textContent = 'Drag a camera to move it · drag its corner handle to resize · changes save automatically';
+        } else if (_wallFocusedJobId != null && _wallJobs.some(job => job.id === _wallFocusedJobId)) {
+            const focused = _wallJobs.find(job => job.id === _wallFocusedJobId);
+            status.textContent = `Viewing ${focused.name || 'Camera'} · click again to show all cameras · auto-refresh every ${_wallOptions.refreshSeconds} s`;
         } else if (_wallJobs.length) {
             status.textContent = `Showing ${selected.length} of ${_wallJobs.length} cameras · auto-refresh every ${_wallOptions.refreshSeconds} s`;
         } else {
@@ -11289,6 +11347,9 @@ function syncWallTiles() {
     if (_wallSelectedTileId != null && !selectedIds.has(_wallSelectedTileId)) {
         _wallSelectedTileId = null;
     }
+    if (_wallFocusedJobId != null && !selectedIds.has(_wallFocusedJobId)) {
+        _wallFocusedJobId = null;
+    }
 
     selected.forEach(job => {
         let tile = _wallTiles.get(job.id);
@@ -11322,6 +11383,7 @@ function syncWallTiles() {
         }
     }
 
+    applyWallFocusState();
     scheduleWallLayout();
 }
 
@@ -11452,6 +11514,18 @@ function layoutWall() {
     const width = stage.clientWidth;
     const height = stage.clientHeight;
     if (!jobs.length || width <= 0 || height <= 0) return;
+
+    if (_wallFocusedJobId != null && jobs.some(job => job.id === _wallFocusedJobId)) {
+        const tile = _wallTiles.get(_wallFocusedJobId);
+        const aspect = _wallAspects.get(_wallFocusedJobId) || WALL_DEFAULT_ASPECT;
+        const rect = computeWallLayout([aspect], width, height, 0)[0];
+        if (tile && rect) {
+            tile.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
+            tile.style.width = `${rect.width}px`;
+            tile.style.height = `${rect.height}px`;
+        }
+        return;
+    }
 
     if (_wallLayoutMode === 'custom') {
         if (ensureWallCustomRects(jobs)) saveWallLayout();

@@ -170,6 +170,22 @@ test('single snapshot fills the stage at its own aspect ratio', () => {
     assert.ok(near(rects[0].x, 0) && near(rects[0].y, 0));
 });
 
+test('single focused camera is fitted to the stage without cropping', () => {
+    const portrait = computeWallLayout([9 / 16], 1920, 1080, 0);
+    assert.strictEqual(portrait.length, 1);
+    assert.ok(near(portrait[0].height, 1080));
+    assert.ok(near(portrait[0].width, 1080 * 9 / 16));
+    assert.ok(near(portrait[0].x, (1920 - portrait[0].width) / 2));
+    assert.ok(near(portrait[0].y, 0));
+
+    const landscape = computeWallLayout([4 / 3], 1920, 1080, 0);
+    assert.strictEqual(landscape.length, 1);
+    assert.ok(near(landscape[0].height, 1080));
+    assert.ok(near(landscape[0].width, 1440));
+    assert.ok(near(landscape[0].x, 240));
+    assert.ok(near(landscape[0].y, 0));
+});
+
 test('mixed aspect ratios are never cropped, stretched, or overlapped', () => {
     const aspects = [16 / 9, 1, 9 / 16, 2.35];
     assertValidLayout(computeWallLayout(aspects, 1920, 1080, 4), aspects, 1920, 1080);

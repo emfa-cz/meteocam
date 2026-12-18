@@ -6697,7 +6697,14 @@ body.wall-view-active #wall-view.view.active {
     overflow: hidden;
     border-radius: 2px;
     background: var(--surface-color);
+    cursor: pointer;
     will-change: transform, width, height;
+}
+
+/* Clicking a tile shows that camera on its own; clicking it again returns to
+   the whole wall. Other tiles stay mounted and keep refreshing while hidden. */
+.wall-shell.wall-focus .wall-tile:not(.wall-tile-focused) {
+    display: none;
 }
 
 .wall-tile-image {
