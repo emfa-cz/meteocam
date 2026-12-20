@@ -322,6 +322,107 @@ def test_element_preview_pastes_identically_to_the_bake():
     assert rebuilt.tobytes() == baked.convert('RGBA').tobytes()
 
 
+def test_fixed_box_width_is_stable_as_text_changes():
+    """Dynamic variables changing length must not resize the box."""
+    base = {
+        'font_size': 5, 'background': True, 'box_width': 20,
+        'text_align': 'center', 'x': 98, 'y': 98,
+        'h_align': 'right', 'v_align': 'bottom',
+    }
+    short = text_overlay.render_text_element_preview(
+        {**base, 'text': 'NW'}, {}, 300, image_width=400)
+    long = text_overlay.render_text_element_preview(
+        {**base, 'text': 'NNW'}, {}, 300, image_width=400)
+
+    assert short is not None and long is not None
+    assert short.width == long.width == int(round(400 * 0.20)) + 1
+
+    # Auto width keeps the historical fit-to-text behavior.
+    auto = {k: v for k, v in base.items() if k != 'box_width'}
+    auto_short = text_overlay.render_text_element_preview(
+        {**auto, 'text': 'NW'}, {}, 300, image_width=400)
+    auto_long = text_overlay.render_text_element_preview(
+        {**auto, 'text': 'NNW'}, {}, 300, image_width=400)
+    assert auto_long.width > auto_short.width
+
+
+def test_box_width_parsing():
+    assert text_overlay._box_width_pct({}) is None
+    assert text_overlay._box_width_pct({'box_width': None}) is None
+    assert text_overlay._box_width_pct({'box_width': 0}) is None
+    assert text_overlay._box_width_pct({'box_width': -3}) is None
+    assert text_overlay._box_width_pct({'box_width': 'abc'}) is None
+    assert text_overlay._box_width_pct({'box_width': True}) is None
+    assert text_overlay._box_width_pct({'box_width': 25}) == 25.0
+    assert text_overlay._box_width_pct({'box_width': 500}) == 100.0
+    assert text_overlay._box_width_pct({'box_width': 0.1}) == 1.0
+
+
+def test_fixed_box_text_alignment():
+    box_w = int(round(400 * 0.40))
+    base = {
+        'text': 'X', 'font_size': 10, 'background': False,
+        'color': '#FFFFFF', 'box_width': 40,
+    }
+    layers = {
+        align: text_overlay.render_text_element_preview(
+            {**base, 'text_align': align}, {}, 300, image_width=400)
+        for align in ('left', 'center', 'right')
+    }
+    boxes = {align: layer.getbbox() for align, layer in layers.items()}
+    pad = max(int(text_overlay._font_size_px(300, 10) * 0.2), 2)
+
+    assert boxes['left'][0] <= pad + 3
+    assert boxes['right'][2] >= box_w - pad - 3
+    center_mid = (boxes['center'][0] + boxes['center'][2]) / 2
+    assert abs(center_mid - box_w / 2) <= 2
+    assert boxes['left'][0] < boxes['center'][0] < boxes['right'][0]
+
+
+def test_fixed_box_shrinks_font_to_fit():
+    long_text = 'W' * 40
+    auto = text_overlay.render_text_element_preview(
+        {'text': long_text, 'font_size': 10, 'background': False}, {}, 300,
+        image_width=400)
+    fixed = text_overlay.render_text_element_preview(
+        {'text': long_text, 'font_size': 10, 'background': False,
+         'box_width': 30}, {}, 300, image_width=400)
+
+    box_w = int(round(400 * 0.30))
+    assert fixed.width == box_w + 1
+    # The font shrank, so the layer is much shorter than the auto-width one
+    # and all ink stays inside the fixed box.
+    assert fixed.height < auto.height
+    ink = fixed.getbbox()
+    assert ink is not None
+    assert ink[2] - ink[0] <= box_w - 4
+
+
+def test_fixed_box_preview_pastes_identically_to_the_bake():
+    img = Image.new('RGB', (320, 240), (30, 60, 100))
+    element = {
+        'text': 'NNW 12 km/h', 'font_size': 6, 'background': True,
+        'background_color': '#00FF00', 'background_opacity': 1.0,
+        'color': '#FF0000', 'box_width': 35, 'text_align': 'right',
+        'x': 98, 'y': 98, 'h_align': 'right', 'v_align': 'bottom',
+    }
+    layer = text_overlay.render_text_element_preview(
+        element, {}, img.height, img.width)
+    assert layer is not None
+    assert layer.width == int(round(img.width * 0.35)) + 1
+
+    baked = text_overlay.apply_overlay(
+        img.copy(), {'enabled': True, 'texts': [element]}, {})
+
+    x, y = text_overlay._box_position(98, 98, 'right', 'bottom', img.size,
+                                      (layer.width - 1, layer.height - 1))
+    overlay = Image.new('RGBA', img.size, (0, 0, 0, 0))
+    overlay.paste(layer, (x, y))
+    rebuilt = Image.alpha_composite(img.convert('RGBA'), overlay)
+
+    assert rebuilt.tobytes() == baked.convert('RGBA').tobytes()
+
+
 # ─── Overlay preview context (the editor's sample variables) ───
 
 def test_overlay_preview_context_without_capture():

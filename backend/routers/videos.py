@@ -323,6 +323,7 @@ class TextElementPreviewRequest(BaseModel):
     capture_id: Optional[int] = None
     job_name: str = "Sample Job"
     image_height: int = Field(..., ge=1, le=20000)
+    image_width: Optional[int] = Field(default=None, ge=1, le=20000)
     latitude: Optional[float] = Field(default=None, ge=-90, le=90)
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
 
@@ -394,7 +395,7 @@ async def text_overlay_element_preview(request: TextElementPreviewRequest):
 
     try:
         layer = render_text_element_preview(
-            request.element, variables, request.image_height,
+            request.element, variables, request.image_height, request.image_width,
         )
     except Exception as e:
         logger.error(f"Text element preview error: {e}", exc_info=True)

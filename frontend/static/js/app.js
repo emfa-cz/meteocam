@@ -4298,6 +4298,10 @@ function _overlayTextDefaults() {
         text: '', font: 'DejaVu Sans', font_size: 5, bold: false,
         color: '#FFFFFF', color_opacity: 1.0,
         background: true, background_color: '#000000', background_opacity: 0.5,
+        // Fixed box width (% of image width) keeps the box from resizing or
+        // shifting when variable values change length (e.g. NW -> NNW).
+        // null = auto (fit the text); text_align applies inside a fixed box.
+        box_width: null, text_align: 'center',
         x: 4, y: 90, h_align: 'left', v_align: 'bottom',
     };
 }
@@ -4329,6 +4333,16 @@ function _normalizeTextEl(el) {
         if (!el.v_align) out.v_align = g[3];
     }
     delete out.position;
+    if (out.box_width == null || out.box_width === '') {
+        out.box_width = null;
+    } else {
+        const bw = Number(out.box_width);
+        out.box_width = Number.isFinite(bw) && bw > 0
+            ? Math.max(1, Math.min(100, bw)) : null;
+    }
+    if (!['left', 'center', 'right'].includes(out.text_align)) {
+        out.text_align = 'center';
+    }
     return out;
 }
 
@@ -4441,6 +4455,41 @@ function overlaySetProp(prefix, index, key, value) {
     const st = _overlayState(prefix);
     if (!st.texts[index]) return;
     st.texts[index][key] = value;
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+}
+
+/** Toggle an element's fixed-width box. Enabling it starts from the box's
+ * current on-stage width so the preview doesn't jump; the box then keeps
+ * that width (and position) even when the text length changes per frame. */
+function overlayToggleFixedBox(prefix, index, checked) {
+    const st = _overlayState(prefix);
+    const el = st.texts[index];
+    if (!el) return;
+    if (checked) {
+        const size = _overlayStageSize(prefix);
+        const item = document.querySelector(
+            `#${prefix}-overlay-layer [data-ov-item="text"][data-ov-index="${index}"]`);
+        const placeholder = item && item.dataset.ovPlaceholder === '1';
+        const w = item && item.offsetWidth
+            ? item.offsetWidth - (placeholder ? 0 : 1) : 0;
+        const pct = (size && w) ? (w / size.width) * 100 : 25;
+        el.box_width = Math.round(Math.max(1, Math.min(100, pct)) * 10) / 10;
+    } else {
+        el.box_width = null;
+    }
+    _overlayRenderCards(prefix);
+    _overlayRenderStage(prefix);
+    _overlayNotifyChange(prefix);
+}
+
+function overlaySetBoxWidth(prefix, index, value) {
+    const st = _overlayState(prefix);
+    if (!st.texts[index]) return;
+    const pct = parseFloat(value);
+    if (!Number.isFinite(pct) || pct <= 0) return;
+    st.texts[index].box_width = Math.round(Math.max(1, Math.min(100, pct)) * 10) / 10;
+    _overlayRenderCards(prefix);
     _overlayRenderStage(prefix);
     _overlayNotifyChange(prefix);
 }
@@ -4599,6 +4648,16 @@ function _overlayRenderCards(prefix) {
                 <input type="color" value="${escapeAttr(el.background_color)}" title="Background color" style="width:22px; height:22px; border:none; padding:0; border-radius:50%; background:none; cursor:pointer;" oninput="overlaySetProp('${prefix}', ${i}, 'background_color', this.value)">
                 <input type="range" min="0" max="100" value="${Math.round((el.background_opacity ?? 0.5) * 100)}" title="Background opacity" style="flex:1; height:12px;" oninput="overlaySetProp('${prefix}', ${i}, 'background_opacity', parseInt(this.value) / 100)">
             </div>
+            <div style="display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap; margin-top:0.3rem;" title="Fixed box width keeps the box size and position constant when variable values change length (e.g. wind NW to NNW); text shrinks to fit if needed">
+                <label style="display:flex; align-items:center; gap:0.25rem; font-size:0.75rem; cursor:pointer;"><input type="checkbox" ${el.box_width != null ? 'checked' : ''} onchange="overlayToggleFixedBox('${prefix}', ${i}, this.checked)">Fixed width</label>
+                <input type="number" class="form-control" style="width:64px; font-size:0.75rem;" min="1" max="100" step="0.5" value="${escapeAttr(el.box_width != null ? el.box_width : 30)}" title="Box width (% of image width)" ${el.box_width != null ? '' : 'disabled'} onchange="overlaySetBoxWidth('${prefix}', ${i}, this.value)">
+                <span style="font-size:0.7rem; color:var(--text-secondary);">% width</span>
+                <select class="form-control" style="flex:0 0 92px; font-size:0.75rem;" title="Text alignment inside the fixed box" ${el.box_width != null ? '' : 'disabled'} onchange="overlaySetProp('${prefix}', ${i}, 'text_align', this.value)">
+                    <option value="left" ${el.text_align === 'left' ? 'selected' : ''}>Left</option>
+                    <option value="center" ${el.text_align !== 'left' && el.text_align !== 'right' ? 'selected' : ''}>Center</option>
+                    <option value="right" ${el.text_align === 'right' ? 'selected' : ''}>Right</option>
+                </select>
+            </div>
         </div>`).join('') || '<small style="color:var(--text-secondary);">No text elements yet.</small>';
 
     // Keep each card's font select on the element's actual font
@@ -4639,6 +4698,8 @@ function _overlayCleanTextEl(el) {
         background: !!el.background,
         background_color: el.background_color,
         background_opacity: el.background_opacity,
+        box_width: el.box_width ?? null,
+        text_align: el.text_align || 'center',
     };
 }
 
@@ -4652,15 +4713,17 @@ function _overlaySetPreviewImage(prefix, item, url) {
 }
 
 /** Fetch (or reuse) the backend-rendered PNG for one text element. */
-function _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight) {
+function _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight, imageWidth) {
     const st = _overlayState(prefix);
     const height = Math.max(1, Math.round(imageHeight));
+    const width = Math.max(1, Math.round(imageWidth));
     const location = _overlayLocation(prefix);
     const key = JSON.stringify({
         ..._overlayCleanTextEl(el),
         capture_id: st.captureId || null,
         job_name: jobName,
         image_height: height,
+        image_width: width,
         ...location,
     });
 
@@ -4688,6 +4751,7 @@ function _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight) {
             capture_id: st.captureId || null,
             job_name: jobName,
             image_height: height,
+            image_width: width,
             ...location,
         }),
     }).then(async (res) => {
@@ -4751,7 +4815,9 @@ function _overlayRenderStage(prefix) {
     });
     layer.querySelectorAll('img[data-ov-item="text"]').forEach(item => {
         const el = st.texts[parseInt(item.dataset.ovIndex, 10)];
-        if (el && imageHeight) _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight);
+        if (el && size && imageHeight) {
+            _overlayFetchTextPreview(prefix, item, el, jobName, imageHeight, size.width);
+        }
     });
     _overlayPositionStage(prefix);
 }

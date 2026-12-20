@@ -764,6 +764,14 @@ into place. The job editor previews everything on the job's latest capture
 (or, for a brand-new job, on a frame fetched from the stream URL), using the
 job's real name for `{job_name}`.
 
+By default a text box hugs its content, so a variable that changes length
+between frames (for example `{wind_dir}` going from `NW` to `NNW`) resizes
+the box and can shift it. Enable **Fixed width** on an element to lock its
+box to a percentage of the image width and choose left, center or right
+alignment for the text inside it. The box then keeps the same size and
+position on every frame; if a value is too long for the box, the font shrinks
+on that frame so the text never spills out.
+
 The weather and sunrise/sunset variables need a **job location** (latitude and
 longitude — the job editor can search for a city by name). Conditions come
 from Open-Meteo and are stored with each snapshot, so overlays show the

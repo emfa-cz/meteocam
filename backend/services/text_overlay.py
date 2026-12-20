@@ -407,10 +407,62 @@ def _font_size_px(image_height: int, font_size_pct: float) -> int:
     return max(1, round(image_height * font_size_pct / 100.0))
 
 
+# Fixed-width text boxes (per element, `box_width` = % of image width).
+_BOX_WIDTH_MIN = 1.0
+_BOX_WIDTH_MAX = 100.0
+_TEXT_ALIGNS = ('left', 'center', 'right')
+
+
+def _box_width_pct(element: Dict[str, Any]) -> Optional[float]:
+    """Fixed box width as a percentage of image width, or None for auto.
+
+    A fixed-width box keeps its horizontal geometry — and therefore its
+    on-image position for any anchor — identical across frames even when the
+    text changes length (e.g. {wind_dir} going from NW to NNW). Missing,
+    non-positive or unparseable values keep the historical fit-to-text box.
+    """
+    raw = element.get('box_width')
+    if raw is None or raw == '' or isinstance(raw, bool):
+        return None
+    try:
+        pct = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if pct <= 0:
+        return None
+    return max(_BOX_WIDTH_MIN, min(_BOX_WIDTH_MAX, pct))
+
+
+def _text_align(element: Dict[str, Any]) -> str:
+    """Horizontal text alignment inside a fixed-width box (default center)."""
+    align = element.get('text_align')
+    return align if align in _TEXT_ALIGNS else 'center'
+
+
+def _fit_font_to_width(text: str, font_name: str, bold: bool,
+                       font_size_px: int, max_text_width: int
+                       ) -> Tuple[ImageFont.FreeTypeFont, int, int, int]:
+    """Largest font <= font_size_px whose widest line fits max_text_width.
+
+    Returns (font, size_px, text_w, text_h). Proportional steps converge in a
+    few iterations; the size never drops below 1px.
+    """
+    size = max(1, int(font_size_px))
+    measure = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
+    while True:
+        font = _load_font(font_name, size, bold)
+        text_w, text_h, _, _ = _get_text_bbox(measure, text, font)
+        if text_w <= max_text_width or text_w <= 0 or size <= 1:
+            return font, size, text_w, text_h
+        next_size = max(1, min(size - 1, int(size * max_text_width / text_w)))
+        size = next_size
+
+
 def render_text_element_preview(
     element: Dict[str, Any],
     variables: Optional[Dict[str, str]],
     image_height: int,
+    image_width: Optional[int] = None,
 ) -> Optional[Image.Image]:
     """Render one text element on a transparent RGBA layer.
 
@@ -419,6 +471,11 @@ def render_text_element_preview(
     this layer as a PNG and only has to position/scale it, so browser font
     substitution and CSS line metrics can never make the preview diverge from
     the rendered output. Returns None for an empty text element.
+
+    A fixed-width element (`box_width`, % of image width) renders a box whose
+    width does not depend on the text, and shrinks the font if a value is too
+    long to fit, so changing variables never move or stretch the box. When
+    `image_width` is omitted the box is sized against `image_height`.
     """
     text = str(element.get('text') or '')
     if variables:
@@ -441,14 +498,31 @@ def render_text_element_preview(
     # Convert percentage to pixels based on the target image height, exactly
     # like the real renderer does.
     font_size_px = _font_size_px(int(image_height), font_size_pct)
-    font = _load_font(font_name, font_size_px, bold)
+    box_width_pct = _box_width_pct(element)
 
-    # Measure with a throwaway draw context; only the font matters.
-    measure = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
-    text_w, text_h, _, _ = _get_text_bbox(measure, text, font)
-    bg_pad = max(int(font_size_px * 0.2), 2)
-    box_w = max(1, int(round(text_w)) + bg_pad * 2)
-    box_h = max(1, int(round(text_h)) + bg_pad * 2)
+    if box_width_pct is None:
+        font = _load_font(font_name, font_size_px, bold)
+        # Measure with a throwaway draw context; only the font matters.
+        measure = ImageDraw.Draw(Image.new('RGBA', (1, 1)))
+        text_w, text_h, _, _ = _get_text_bbox(measure, text, font)
+        bg_pad = max(int(font_size_px * 0.2), 2)
+        box_w = max(1, int(round(text_w)) + bg_pad * 2)
+        box_h = max(1, int(round(text_h)) + bg_pad * 2)
+        text_align = 'center'
+    else:
+        # Fixed width from the image, never from the text: the box geometry
+        # stays put while its content changes. Shrink the font to fit the
+        # inner width so long values can't spill out of the box either.
+        base_width = int(image_width) if image_width and int(image_width) > 0 else int(image_height)
+        box_w = max(1, int(round(base_width * box_width_pct / 100.0)))
+        bg_pad = max(int(font_size_px * 0.2), 2)
+        avail_w = max(1, box_w - bg_pad * 2)
+        font, font_size_px, text_w, text_h = _fit_font_to_width(
+            text, font_name, bold, font_size_px, avail_w,
+        )
+        bg_pad = max(int(font_size_px * 0.2), 2)
+        box_h = max(1, int(round(text_h)) + bg_pad * 2)
+        text_align = _text_align(element)
 
     # PIL's rounded_rectangle includes the end coordinate, so the historical
     # bake ([x, y, x + box_w, y + box_h]) covered box_w + 1 pixels. The layer
@@ -464,19 +538,22 @@ def render_text_element_preview(
             fill=_hex_to_rgba(bg_color, bg_opacity),
         )
 
-    # Draw text centered in the background box using anchor, matching
-    # _draw_text_element's historical placement.
-    draw.multiline_text(
-        (box_w / 2, box_h / 2), text, font=font,
-        fill=_hex_to_rgba(color, color_opacity), anchor='mm',
-    )
+    # Draw text inside the background box using anchor, matching
+    # _draw_text_element's historical placement for auto-width boxes.
+    fill = _hex_to_rgba(color, color_opacity)
+    if box_width_pct is not None and text_align == 'left':
+        draw.multiline_text((bg_pad, box_h / 2), text, font=font, fill=fill, anchor='lm')
+    elif box_width_pct is not None and text_align == 'right':
+        draw.multiline_text((box_w - bg_pad, box_h / 2), text, font=font, fill=fill, anchor='rm')
+    else:
+        draw.multiline_text((box_w / 2, box_h / 2), text, font=font, fill=fill, anchor='mm')
     return layer
 
 
 def _draw_text_element(image: Image.Image, element: Dict[str, Any],
                        variables: Optional[Dict[str, str]]) -> Image.Image:
     """Draw one text element (single line box, free position) onto an image."""
-    layer = render_text_element_preview(element, variables, image.height)
+    layer = render_text_element_preview(element, variables, image.height, image.width)
     if layer is None:
         return image
 
