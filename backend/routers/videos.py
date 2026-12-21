@@ -9,7 +9,14 @@ import json
 import os
 import logging
 
-from ..models import VideoCreate, VideoResponse, BuildEstimateRequest, BuildEstimateResponse
+from ..models import (
+    VideoCreate,
+    VideoResponse,
+    BuildEstimateRequest,
+    BuildEstimateResponse,
+    YoutubeUploadRequest,
+    YoutubeUploadSettings,
+)
 from ..database import get_db, dict_from_row
 from ..services.video_processor import process_video, cancel_video, generate_gif
 from ..services.build_estimator import estimate_build_time
@@ -924,14 +931,49 @@ async def update_video_tags(video_id: int, request: VideoTagsRequest):
         return {"tags": tags}
 
 
+@router.get("/{video_id}/youtube/settings", response_model=YoutubeUploadSettings)
+async def youtube_upload_settings(video_id: int):
+    """Return the YouTube metadata a manual upload would use.
+
+    Pre-fills the detail-page form: for jobs with auto-upload configured this
+    is the job's settings (templates rendered for this video); otherwise the
+    global defaults. The user can still edit every field before uploading.
+    """
+    from ..services.youtube_upload import build_upload_settings, is_configured
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        row = cursor.execute(
+            "SELECT * FROM processed_videos WHERE id = ?", (video_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Video not found")
+        video = dict_from_row(row)
+        job = {}
+        if video.get("job_id"):
+            job_row = cursor.execute(
+                "SELECT * FROM jobs WHERE id = ?", (video["job_id"],)
+            ).fetchone()
+            if job_row:
+                job = dict_from_row(job_row)
+
+    settings = build_upload_settings(video, job)
+    settings["configured"] = is_configured()
+    settings["job_auto_upload"] = bool(job.get("youtube_upload_enabled"))
+    return settings
+
+
 @router.post("/{video_id}/youtube/upload")
-async def youtube_upload_video(video_id: int):
+async def youtube_upload_video(video_id: int, request: Optional[YoutubeUploadRequest] = None):
     """Queue a completed video for YouTube upload (or retry a failed one).
 
     Auto-upload jobs do this automatically after a build; this endpoint lets
-    the user upload (or retry) a single video from its detail page.
+    the user upload (or retry) a single video from its detail page, optionally
+    overriding the title, description, visibility and other metadata.
     """
     from ..services.youtube_upload import enqueue_upload, is_configured, YouTubeUploadError
+
+    request = request or YoutubeUploadRequest()
 
     with get_db() as conn:
         cursor = conn.cursor()
@@ -952,6 +994,30 @@ async def youtube_upload_video(video_id: int):
             status_code=400,
             detail="YouTube upload is not configured. Add OAuth credentials in Settings > YouTube Upload.",
         )
+
+    if request.title is not None and not request.title.strip():
+        raise HTTPException(status_code=400, detail="The YouTube title cannot be empty")
+
+    # Persist the (edited) metadata so the upload worker — and a later retry —
+    # uses exactly what the user reviewed.
+    overrides = {
+        "youtube_title": request.title.strip() if request.title is not None else None,
+        "youtube_description": request.description,
+        "youtube_privacy_status": request.privacy_status,
+        "youtube_category_id": request.category_id.strip() if request.category_id else None,
+        "youtube_tags": request.tags,
+        "youtube_playlist_id": request.playlist_id.strip() if request.playlist_id is not None else None,
+        "youtube_made_for_kids": None if request.made_for_kids is None else (1 if request.made_for_kids else 0),
+        "youtube_upload_thumbnail": None if request.upload_thumbnail is None else (1 if request.upload_thumbnail else 0),
+    }
+    overrides = {k: v for k, v in overrides.items() if v is not None}
+    if overrides:
+        assignments = ", ".join(f"{col} = ?" for col in overrides)
+        with get_db() as conn:
+            conn.execute(
+                f"UPDATE processed_videos SET {assignments} WHERE id = ?",
+                [*overrides.values(), video_id],
+            )
 
     try:
         enqueue_upload(video_id)

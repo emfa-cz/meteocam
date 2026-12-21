@@ -352,27 +352,19 @@ def _parse_tags(raw: str) -> list[str]:
 
 
 def _build_metadata(job: Dict[str, Any], video: Dict[str, Any]) -> Dict[str, Any]:
-    variables = build_youtube_template_vars(job, video)
-    title = render_youtube_template(
-        job.get("youtube_title_template") or DEFAULT_YOUTUBE_TITLE_TEMPLATE,
-        variables,
-    ).strip()
+    settings = build_upload_settings(video, job)
+    title = settings["title"].strip()
     if not title:
-        raise YouTubeUploadError("The rendered YouTube title is empty")
-    # YouTube enforces these limits; trim safely so a long job name does not
+        raise YouTubeUploadError("The YouTube title is empty")
+    # YouTube enforces these limits; trim safely so a long title does not
     # turn an otherwise valid scheduled upload into a permanent failure.
     title = title[:100]
-    description = render_youtube_template(
-        job.get("youtube_description_template")
-        if job.get("youtube_description_template") is not None
-        else DEFAULT_YOUTUBE_DESCRIPTION_TEMPLATE,
-        variables,
-    )[:5000]
+    description = settings["description"][:5000]
 
-    privacy = (job.get("youtube_privacy_status") or DEFAULT_YOUTUBE_PRIVACY_STATUS).strip()
+    privacy = settings["privacy_status"]
     if privacy not in ("public", "unlisted", "private"):
         raise YouTubeUploadError(f"Invalid YouTube privacy status: {privacy}")
-    category = (job.get("youtube_category_id") or DEFAULT_YOUTUBE_CATEGORY_ID).strip()
+    category = settings["category_id"]
 
     metadata = {
         "snippet": {
@@ -382,13 +374,84 @@ def _build_metadata(job: Dict[str, Any], video: Dict[str, Any]) -> Dict[str, Any
         },
         "status": {
             "privacyStatus": privacy,
-            "selfDeclaredMadeForKids": bool(job.get("youtube_made_for_kids")),
+            "selfDeclaredMadeForKids": bool(settings["made_for_kids"]),
         },
     }
-    tags = _parse_tags(job.get("youtube_tags") or "")
+    tags = _parse_tags(settings["tags"])
     if tags:
         metadata["snippet"]["tags"] = tags
     return metadata
+
+
+def build_upload_settings(video: Dict[str, Any], job: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve the effective YouTube metadata for a video.
+
+    Per-video overrides (saved from the video detail page) win; otherwise the
+    job's auto-upload configuration is used, and title/description templates
+    are rendered with the same variables as an automatic upload. Finally the
+    global defaults apply. The result is also what the detail page pre-fills,
+    so a manual upload matches the job's settings.
+    """
+    video = dict(video or {})
+    job = dict(job or {})
+    variables = build_youtube_template_vars(job, video)
+
+    def override(column: str) -> Optional[str]:
+        value = video.get(column)
+        if value is None:
+            return None
+        value = str(value)
+        return value if value.strip() else None
+
+    title = override("youtube_title")
+    if title is None:
+        title = render_youtube_template(
+            job.get("youtube_title_template") or DEFAULT_YOUTUBE_TITLE_TEMPLATE,
+            variables,
+        ).strip()
+
+    description = override("youtube_description")
+    if description is None:
+        template = job.get("youtube_description_template")
+        if template is None:
+            template = DEFAULT_YOUTUBE_DESCRIPTION_TEMPLATE
+        description = render_youtube_template(template, variables)
+
+    privacy = override("youtube_privacy_status") or (
+        job.get("youtube_privacy_status") or DEFAULT_YOUTUBE_PRIVACY_STATUS
+    )
+    category = override("youtube_category_id") or (
+        job.get("youtube_category_id") or DEFAULT_YOUTUBE_CATEGORY_ID
+    )
+    tags = override("youtube_tags")
+    if tags is None:
+        tags = job.get("youtube_tags") or ""
+    playlist_id = override("youtube_playlist_id")
+    if playlist_id is None:
+        playlist_id = job.get("youtube_playlist_id") or ""
+
+    made_for_kids = video.get("youtube_made_for_kids")
+    if made_for_kids is None:
+        made_for_kids = bool(job.get("youtube_made_for_kids"))
+    else:
+        made_for_kids = bool(made_for_kids)
+
+    upload_thumbnail = video.get("youtube_upload_thumbnail")
+    if upload_thumbnail is None:
+        upload_thumbnail = bool(job.get("youtube_upload_thumbnail", 1))
+    else:
+        upload_thumbnail = bool(upload_thumbnail)
+
+    return {
+        "title": title or "",
+        "description": description or "",
+        "privacy_status": (privacy or DEFAULT_YOUTUBE_PRIVACY_STATUS).strip(),
+        "category_id": (category or DEFAULT_YOUTUBE_CATEGORY_ID).strip(),
+        "tags": tags,
+        "playlist_id": (playlist_id or "").strip(),
+        "made_for_kids": made_for_kids,
+        "upload_thumbnail": upload_thumbnail,
+    }
 
 
 def _initiate_resumable_upload(video_path: str, metadata: Dict[str, Any], access_token: str) -> str:
@@ -540,6 +603,7 @@ def _perform_upload(video_id: int) -> None:
             raise YouTubeUploadError("The video file no longer exists on disk")
 
         credentials = get_credentials()
+        settings = build_upload_settings(video, job)
         metadata = _build_metadata(job, video)
         _set_upload_state(video_id, "uploading", youtube_upload_error=None)
         access_token = _get_access_token(credentials)
@@ -548,12 +612,12 @@ def _perform_upload(video_id: int) -> None:
         youtube_id = result["id"]
 
         warnings = []
-        if job.get("youtube_upload_thumbnail", 1):
+        if settings["upload_thumbnail"]:
             warning = _upload_thumbnail(video, youtube_id, access_token)
             if warning:
                 warnings.append(f"thumbnail: {warning}")
                 logger.warning("Video %s uploaded, but thumbnail upload failed: %s", video_id, warning)
-        playlist_warning = _add_to_playlist(job.get("youtube_playlist_id") or "", youtube_id, access_token)
+        playlist_warning = _add_to_playlist(settings["playlist_id"], youtube_id, access_token)
         if playlist_warning:
             warnings.append(f"playlist: {playlist_warning}")
             logger.warning("Video %s uploaded, but adding it to the playlist failed: %s", video_id, playlist_warning)

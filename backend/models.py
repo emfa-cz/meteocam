@@ -606,6 +606,36 @@ class VideoResponse(BaseModel):
     tags: List[TagBrief] = []
 
 
+class YoutubeUploadRequest(BaseModel):
+    """Optional per-video YouTube metadata for a manual upload.
+
+    Every field is optional; omitted fields fall back to the job's auto-upload
+    configuration and then to the global defaults.
+    """
+    title: Optional[str] = Field(None, max_length=100)
+    description: Optional[str] = Field(None, max_length=5000)
+    privacy_status: Optional[str] = Field(None, pattern=r"^(public|unlisted|private)$")
+    category_id: Optional[str] = Field(None, max_length=10)
+    tags: Optional[str] = Field(None, max_length=1000)
+    playlist_id: Optional[str] = Field(None, max_length=100)
+    made_for_kids: Optional[bool] = None
+    upload_thumbnail: Optional[bool] = None
+
+
+class YoutubeUploadSettings(BaseModel):
+    """Resolved (prefilled) YouTube metadata shown before a manual upload."""
+    configured: bool = False
+    job_auto_upload: bool = False
+    title: str = ""
+    description: str = ""
+    privacy_status: str = "unlisted"
+    category_id: str = "22"
+    tags: str = ""
+    playlist_id: str = ""
+    made_for_kids: bool = False
+    upload_thumbnail: bool = True
+
+
 class TestUrlRequest(BaseModel):
     # Sent as a JSON request body (not query params) so the stream URL —
     # which may embed RTSP credentials (rtsp://user:pass@host/...) — never

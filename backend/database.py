@@ -283,6 +283,17 @@ def init_db():
         ensure_column(conn, "processed_videos", "youtube_video_id", "TEXT")
         ensure_column(conn, "processed_videos", "youtube_upload_error", "TEXT")
         ensure_column(conn, "processed_videos", "youtube_uploaded_at", "TEXT")
+        # Per-video YouTube metadata overrides, editable from the video detail
+        # page. NULL means "not set" — the job's auto-upload config (or the
+        # global defaults) is used instead. See services/youtube_upload.py.
+        ensure_column(conn, "processed_videos", "youtube_title", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_description", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_privacy_status", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_category_id", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_tags", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_playlist_id", "TEXT")
+        ensure_column(conn, "processed_videos", "youtube_made_for_kids", "INTEGER")
+        ensure_column(conn, "processed_videos", "youtube_upload_thumbnail", "INTEGER")
         
         # Create indexes
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_captures_job_id ON captures(job_id)")

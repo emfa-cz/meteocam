@@ -823,6 +823,9 @@ function startApp() {
     
     // Start event log polling
     startEventPolling();
+
+    // Auto-load more timelapses when the list is scrolled near the bottom
+    window.addEventListener('scroll', handleVideosScroll, { passive: true });
     
     // Route based on current URL path (with hash fallback for old bookmarks)
     handleRoute();
@@ -1153,6 +1156,10 @@ function setupNavigation() {
 }
 
 function switchView(view, pushState = true) {
+    // Remember where the user was in the Timelapses list before leaving it.
+    if (currentView === 'videos' && view !== 'videos') {
+        rememberVideosScroll();
+    }
     // Clean up video detail polling when leaving that view
     if (view !== 'video-detail' && _videoDetailPollInterval) {
         clearInterval(_videoDetailPollInterval);
@@ -1189,7 +1196,7 @@ function switchView(view, pushState = true) {
     // Load data for list views
     if (view === 'homepage') loadHomepage();
     if (view === 'jobs') loadJobs();
-    if (view === 'videos') loadVideos();
+    if (view === 'videos') loadVideos({ restoreScroll: _videosScrollState.pending });
     if (view === 'storage') loadStorage();
     if (view === 'settings') loadSettings();
     if (view === 'captures') loadCaptures();
@@ -2937,6 +2944,9 @@ let allVideos = [];
 let currentFilteredVideos = [];
 const VIDEO_PAGE_SIZE = 24;
 let videosDisplayed = 0;
+// Remembered scroll position of the Timelapses list so returning from a video
+// detail page lands where the user left off instead of at the top.
+let _videosScrollState = { scrollY: 0, displayed: 0, pending: false };
 const videoSelection = new SelectionManager({
     name: 'videos',
     cardSelector: '.video-gallery-card',
@@ -2957,7 +2967,7 @@ function downloadSelectedVideos() {
     window.location.href = `${API_BASE}/videos/download-multiple?ids=${ids.join(',')}`;
 }
 
-async function loadVideos() {
+async function loadVideos(opts = {}) {
     try {
         const videos = await apiRequest('/videos/');
         allVideos = videos;
@@ -2976,7 +2986,8 @@ async function loadVideos() {
         }
         
         populateVideoFilters(videos);
-        filterVideos({ preserveSelection: true });
+        filterVideos({ preserveSelection: true, restoreScroll: opts.restoreScroll });
+        if (opts.restoreScroll) applyVideosScrollRestore();
     } catch (error) {
         console.error('Failed to load videos:', error);
     }
@@ -3124,7 +3135,61 @@ function filterVideos(opts = {}) {
     videosDisplayed = 0;
     if (!opts.preserveSelection) videoSelection.clear();
     document.getElementById('videos-list').innerHTML = '';
-    showMoreVideos();
+
+    const restore = opts.restoreScroll ? _videosScrollState : null;
+    if (restore && restore.displayed > 0) {
+        // Re-render up to the point the user had reached before restoring scroll.
+        while (videosDisplayed < restore.displayed && videosDisplayed < currentFilteredVideos.length) {
+            const batch = currentFilteredVideos.slice(videosDisplayed, videosDisplayed + VIDEO_PAGE_SIZE);
+            renderVideos(batch, false);
+            videosDisplayed += batch.length;
+        }
+        if (currentFilteredVideos.length === 0) renderVideos([], true);
+        updateLoadMoreButton();
+    } else {
+        showMoreVideos();
+    }
+}
+
+// Restore the Timelapses list scroll position after returning from a detail page.
+function applyVideosScrollRestore() {
+    if (!_videosScrollState.pending) return;
+    const target = _videosScrollState.scrollY;
+    _videosScrollState.pending = false;
+    requestAnimationFrame(() => {
+        window.scrollTo(0, target);
+        // A second pass covers images finishing layout on slower devices.
+        requestAnimationFrame(() => window.scrollTo(0, target));
+    });
+}
+
+// Save the current Timelapses scroll position before navigating away.
+function rememberVideosScroll() {
+    _videosScrollState = {
+        scrollY: window.scrollY || 0,
+        displayed: videosDisplayed,
+        pending: true,
+    };
+}
+
+// Load the next page automatically when the user scrolls near the bottom.
+let _videoScrollScheduled = false;
+function handleVideosScroll() {
+    if (currentView !== 'videos' || _videoScrollScheduled) return;
+    _videoScrollScheduled = true;
+    requestAnimationFrame(() => {
+        _videoScrollScheduled = false;
+        if (currentView !== 'videos') return;
+        if (currentFilteredVideos.length - videosDisplayed <= 0) return;
+        const btn = document.getElementById('video-load-more');
+        const anchor = (btn && btn.style.display !== 'none') ? btn : document.getElementById('videos-list');
+        if (!anchor) return;
+        if (anchor.getBoundingClientRect().top <= window.innerHeight + 400) {
+            showMoreVideos();
+            // Keep filling while the trigger is still in view (short lists).
+            handleVideosScroll();
+        }
+    });
 }
 
 function showMoreVideos() {
@@ -3185,7 +3250,9 @@ function renderVideos(videos, isEmpty) {
         return `
         <div class="video-gallery-card ${isSelected ? 'selected' : ''}" style="--i:${globalIdx}" 
              data-video-id="${video.id}"
-             onclick="videoSelection.handleCardClick(${video.id}, event, openVideoDetail)" title="${escapeAttr(video.name)}">
+             onclick="videoSelection.handleCardClick(${video.id}, event, openVideoDetail)" title="${escapeAttr(video.name)}"
+             oncontextmenu="event.preventDefault(); openVideoInNewTab(${video.id}); return false;"
+             onauxclick="if (event.button === 1) { event.preventDefault(); openVideoInNewTab(${video.id}); }">
             <input type="checkbox" class="capture-checkbox"
                    ${isSelected ? 'checked' : ''}
                    onclick="event.stopPropagation(); videoSelection.toggle(${video.id}, event)">
@@ -3223,6 +3290,12 @@ function renderVideos(videos, isEmpty) {
 
 let _currentVideoDetailId = null;
 let _videoDetailPollInterval = null;
+let _currentVideoSourceFps = 30;
+
+// Open a timelapse in a new browser tab (right-click / middle-click on a card).
+function openVideoInNewTab(videoId) {
+    window.open(`/timelapses/${videoId}`, '_blank', 'noopener');
+}
 
 async function loadVideoDetail(videoId) {
     try {
@@ -3237,7 +3310,9 @@ async function loadVideoDetail(videoId) {
         
         title.textContent = video.name;
         cancelVideoRename();
-        
+
+        _currentVideoSourceFps = video.framerate || 30;
+
         // Set up video player
         if (video.status === 'completed') {
             source.src = `${API_BASE}/videos/${video.id}/download`;
@@ -3246,6 +3321,7 @@ async function loadVideoDetail(videoId) {
         } else {
             player.style.display = 'none';
         }
+        renderVideoPlaybackControls(video);
         
         // Show progress bar for processing videos
         let progressContainer = document.getElementById('video-detail-progress');
@@ -3323,6 +3399,10 @@ async function loadVideoDetail(videoId) {
         const youtubeContainer = document.getElementById('video-detail-youtube');
         if (youtubeContainer) {
             youtubeContainer.innerHTML = renderVideoYoutubeBlock(video);
+            if (video.status === 'completed' && video.youtube_upload_status !== 'completed'
+                && video.youtube_upload_status !== 'pending' && video.youtube_upload_status !== 'uploading') {
+                loadYoutubeUploadForm(video.id);
+            }
         }
         
         // Build editable tags section for video
@@ -3349,6 +3429,9 @@ async function loadVideoDetail(videoId) {
             actionsHtml += `<button class="btn btn-danger btn-sm" onclick="cancelVideoBuild(${video.id}, '${escapeAttr(video.name)}')">Cancel</button>`;
         } else {
             if (video.status === 'completed') {
+                actionsHtml += `<button class="btn-icon video-detail-fav-btn ${video.is_favorite ? 'favorited' : ''}" title="${video.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" onclick="toggleVideoFavorite(${video.id}, ${video.is_favorite ? 'true' : 'false'})">
+                    <svg class="fav-heart-icon" width="18" height="18" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                </button>`;
                 actionsHtml += `<a href="${API_BASE}/videos/${video.id}/download" class="btn-icon" title="Download">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 </a>`;
@@ -3384,42 +3467,192 @@ function closeVideoDetail() {
     navigateTo('/timelapses');
 }
 
+// Playback controls (speed + effective FPS) for the timelapse player.
+function renderVideoPlaybackControls(video) {
+    const el = document.getElementById('video-detail-playback-controls');
+    if (!el) return;
+    if (video.status !== 'completed') {
+        el.innerHTML = '';
+        return;
+    }
+    const sourceFps = video.framerate || 30;
+    const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+    el.innerHTML = `
+        <div class="video-playback-controls">
+            <label class="video-playback-control">
+                <span>Speed</span>
+                <select id="video-playback-speed" onchange="applyVideoPlaybackSpeed(${sourceFps})">
+                    ${speeds.map(s => `<option value="${s}" ${s === 1 ? 'selected' : ''}>${s}×</option>`).join('')}
+                </select>
+            </label>
+            <label class="video-playback-control">
+                <span>FPS</span>
+                <input type="number" id="video-playback-fps" min="1" max="240" step="1" value="${sourceFps}" onchange="applyVideoPlaybackFps(${sourceFps})">
+            </label>
+            <span class="video-playback-note">Source: ${sourceFps} fps</span>
+        </div>`;
+}
+
+// Set the player speed and keep the FPS field in sync (FPS = source × speed).
+function applyVideoPlaybackSpeed(sourceFps) {
+    const player = document.getElementById('video-detail-player');
+    const select = document.getElementById('video-playback-speed');
+    if (!player || !select) return;
+    const speed = parseFloat(select.value) || 1;
+    player.playbackRate = speed;
+    const fpsInput = document.getElementById('video-playback-fps');
+    if (fpsInput) fpsInput.value = Math.round(sourceFps * speed);
+}
+
+// Change the effective FPS by re-timing playback (no re-encode).
+function applyVideoPlaybackFps(sourceFps) {
+    const player = document.getElementById('video-detail-player');
+    const fpsInput = document.getElementById('video-playback-fps');
+    if (!player || !fpsInput) return;
+    const fps = parseFloat(fpsInput.value);
+    if (!fps || fps <= 0) {
+        fpsInput.value = sourceFps;
+        return;
+    }
+    const rate = Math.max(0.0625, Math.min(16, fps / sourceFps));
+    player.playbackRate = rate;
+    const select = document.getElementById('video-playback-speed');
+    if (select) {
+        // Snap the speed dropdown to a preset when the ratio matches one.
+        const match = [...select.options].find(o => Math.abs(parseFloat(o.value) - rate) < 0.001);
+        if (match) select.value = match.value;
+    }
+}
+
 // YouTube upload state / action for a completed video's detail page.
 function renderVideoYoutubeBlock(video) {
     if (!video || video.status !== 'completed') return '';
     const status = video.youtube_upload_status;
     const ytId = video.youtube_video_id;
     const errorText = video.youtube_upload_error ? escapeHtml(video.youtube_upload_error) : '';
-    let inner;
+    const wrap = (inner) => `<div style="margin:0.5rem 0; padding:0.6rem 0.75rem; background:var(--surface-color); border:1px solid var(--border-color); border-radius:var(--radius-md); font-size:0.85rem;">
+        <span style="font-weight:600; margin-right:0.5rem;">YouTube</span>${inner}
+    </div>`;
+
     if (status === 'completed' && ytId) {
-        inner = `<span style="color:var(--text-secondary);">On YouTube:</span> <a href="https://youtu.be/${encodeURIComponent(ytId)}" target="_blank" rel="noopener" style="color:var(--primary-color);">https://youtu.be/${escapeHtml(ytId)}</a>`;
+        let inner = `<span style="color:var(--text-secondary);">On YouTube:</span> <a href="https://youtu.be/${encodeURIComponent(ytId)}" target="_blank" rel="noopener" style="color:var(--primary-color);">https://youtu.be/${escapeHtml(ytId)}</a>`;
         if (video.youtube_uploaded_at) {
             inner += ` <small style="color:var(--text-secondary);">${formatDateTime(video.youtube_uploaded_at)}</small>`;
         }
         if (errorText) {
             inner += `<div style="color:var(--text-secondary);font-size:0.75rem;margin-top:0.25rem;">Warning: ${errorText}</div>`;
         }
-    } else if (status === 'pending' || status === 'uploading') {
-        inner = `<span style="color:var(--text-secondary);">Uploading to YouTube…</span>`;
-    } else if (status === 'failed') {
-        inner = `<span style="color:var(--danger-color,#ef4444);">YouTube upload failed.</span>`
-            + (errorText ? ` <small style="color:var(--text-secondary);">${errorText}</small>` : '')
-            + ` <button class="btn btn-sm btn-secondary" onclick="uploadVideoToYoutube(${video.id})">Retry</button>`;
-    } else {
-        inner = `<button class="btn btn-sm btn-accent" onclick="uploadVideoToYoutube(${video.id})">Upload to YouTube</button>`;
+        return wrap(inner);
     }
-    return `<div style="margin:0.5rem 0; padding:0.6rem 0.75rem; background:var(--surface-color); border:1px solid var(--border-color); border-radius:var(--radius-md); font-size:0.85rem;">
-        <span style="font-weight:600; margin-right:0.5rem;">YouTube</span>${inner}
-    </div>`;
+    if (status === 'pending' || status === 'uploading') {
+        return wrap(`<span style="color:var(--text-secondary);">Uploading to YouTube…</span>`);
+    }
+
+    // Not uploaded yet (or a previous attempt failed): show the editable form.
+    const failNote = status === 'failed'
+        ? `<div style="color:var(--danger-color,#ef4444);margin-bottom:0.5rem;">Previous upload failed.${errorText ? ` <span style="color:var(--text-secondary);">${errorText}</span>` : ''}</div>`
+        : '';
+    return wrap(`${failNote}<div id="video-youtube-form"><span style="color:var(--text-secondary);">Loading upload options…</span></div>`);
 }
 
-async function uploadVideoToYoutube(videoId) {
+// Fetch the prefilled (job/default) YouTube metadata and render the upload form.
+async function loadYoutubeUploadForm(videoId) {
+    const formEl = document.getElementById('video-youtube-form');
+    if (!formEl) return;
+    let settings;
     try {
-        const data = await apiRequest(`/videos/${videoId}/youtube/upload`, { method: 'POST' });
+        settings = await apiRequest(`/videos/${videoId}/youtube/settings`);
+    } catch (error) {
+        formEl.innerHTML = `<span style="color:var(--danger-color,#ef4444);">Failed to load upload options.</span>`;
+        return;
+    }
+    // The detail view may have been left (or switched video) while loading.
+    if (!document.getElementById('video-youtube-form') || _currentVideoDetailId !== videoId) return;
+
+    if (!settings.configured) {
+        formEl.innerHTML = `<span style="color:var(--text-secondary);">YouTube upload is not configured. Add OAuth credentials in <strong>Settings &rsaquo; YouTube Upload</strong>.</span>`;
+        return;
+    }
+
+    const source = settings.job_auto_upload
+        ? 'Prefilled from this job&rsquo;s auto-upload settings.'
+        : 'Using default YouTube settings.';
+    formEl.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:0.6rem;">
+            <div class="form-group" style="margin:0;">
+                <label style="font-size:0.75rem;color:var(--text-secondary);">Title</label>
+                <input type="text" id="yt-upload-title" class="form-control" maxlength="100" value="${escapeAttr(settings.title || '')}">
+            </div>
+            <div class="form-group" style="margin:0;">
+                <label style="font-size:0.75rem;color:var(--text-secondary);">Description</label>
+                <textarea id="yt-upload-description" class="form-control" rows="3">${escapeHtml(settings.description || '')}</textarea>
+            </div>
+            <div class="form-row">
+                <div class="form-group flex-1" style="margin:0;">
+                    <label style="font-size:0.75rem;color:var(--text-secondary);">Visibility</label>
+                    <select id="yt-upload-privacy" class="form-control">${youtubeSelectOptions('privacy', settings.privacy_status)}</select>
+                </div>
+                <div class="form-group flex-1" style="margin:0;">
+                    <label style="font-size:0.75rem;color:var(--text-secondary);">Category</label>
+                    <select id="yt-upload-category" class="form-control">${youtubeSelectOptions('category', settings.category_id)}</select>
+                </div>
+            </div>
+            <div class="form-group" style="margin:0;">
+                <label style="font-size:0.75rem;color:var(--text-secondary);">Tags <span style="font-weight:normal;">(comma-separated)</span></label>
+                <input type="text" id="yt-upload-tags" class="form-control" value="${escapeAttr(settings.tags || '')}">
+            </div>
+            <div class="form-group" style="margin:0;">
+                <label style="font-size:0.75rem;color:var(--text-secondary);">Playlist ID <span style="font-weight:normal;">(optional)</span></label>
+                <input type="text" id="yt-upload-playlist" class="form-control" value="${escapeAttr(settings.playlist_id || '')}">
+            </div>
+            <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+                <input type="checkbox" id="yt-upload-thumbnail" ${settings.upload_thumbnail ? 'checked' : ''}>
+                <span>Use the timelapse thumbnail as the YouTube thumbnail</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+                <input type="checkbox" id="yt-upload-made-for-kids" ${settings.made_for_kids ? 'checked' : ''}>
+                <span>Made for kids</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+                <button class="btn btn-sm btn-accent" id="yt-upload-submit" onclick="submitYoutubeUpload(${videoId})">Upload to YouTube</button>
+                <small style="color:var(--text-secondary);">${source}</small>
+            </div>
+        </div>`;
+}
+
+async function submitYoutubeUpload(videoId) {
+    const btn = document.getElementById('yt-upload-submit');
+    if (btn) btn.disabled = true;
+    const body = {
+        title: document.getElementById('yt-upload-title')?.value ?? '',
+        description: document.getElementById('yt-upload-description')?.value ?? '',
+        privacy_status: document.getElementById('yt-upload-privacy')?.value || 'unlisted',
+        category_id: document.getElementById('yt-upload-category')?.value || '22',
+        tags: document.getElementById('yt-upload-tags')?.value ?? '',
+        playlist_id: document.getElementById('yt-upload-playlist')?.value ?? '',
+        made_for_kids: !!document.getElementById('yt-upload-made-for-kids')?.checked,
+        upload_thumbnail: !!document.getElementById('yt-upload-thumbnail')?.checked,
+    };
+    try {
+        const data = await apiRequest(`/videos/${videoId}/youtube/upload`, { method: 'POST', body });
         showNotification(data.message || 'Video queued for YouTube upload', 'success');
         loadVideoDetail(videoId);
     } catch (error) {
+        if (btn) btn.disabled = false;
         showNotification(error.message || 'Failed to queue YouTube upload', 'error');
+    }
+}
+
+async function toggleVideoFavorite(videoId, currentState) {
+    try {
+        await apiRequest('/videos/favorite', {
+            method: 'POST',
+            body: { ids: [videoId], is_favorite: !currentState }
+        });
+        loadVideoDetail(videoId);
+        loadVideos();
+    } catch (error) {
+        showNotification(error.message || 'Failed to update favorite', 'error');
     }
 }
 

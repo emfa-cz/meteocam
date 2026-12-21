@@ -1785,6 +1785,63 @@ body.detail-view-active .view.active {
     display: block;
 }
 
+/* Playback speed / FPS controls below the player */
+.video-playback-controls {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding: 0.5rem 0.75rem;
+    background: var(--surface-color);
+    border-top: 1px solid var(--border-color);
+    font-size: 0.85rem;
+}
+
+.video-playback-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--text-secondary);
+}
+
+.video-playback-control select,
+.video-playback-control input {
+    background: var(--bg-color);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.2rem 0.4rem;
+    font-size: 0.85rem;
+}
+
+.video-playback-control input[type="number"] {
+    width: 4.5rem;
+}
+
+.video-playback-note {
+    color: var(--text-secondary);
+    margin-left: auto;
+}
+
+/* Favorite toggle in the detail header actions */
+.video-detail-fav-btn .fav-heart-icon {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
+    filter: none;
+    opacity: 0.7;
+}
+
+.video-detail-fav-btn:hover .fav-heart-icon {
+    fill: #e8457e;
+    opacity: 1;
+}
+
+.video-detail-fav-btn.favorited .fav-heart-icon {
+    fill: var(--accent-color);
+    opacity: 1;
+}
+
 #video-detail-view .detail-view-header {
     flex-wrap: nowrap;
 }
