@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 import json
 import os
+import shutil
 import logging
 
 from ..models import (
@@ -577,6 +578,11 @@ async def rename_video(video_id: int, body: VideoRenameRequest):
     sanitized = "".join(c for c in new_name if c not in r'\/:*?"<>|').strip()
     if not sanitized:
         raise HTTPException(status_code=400, detail="Name contains only invalid characters")
+    # Keep the derived folder and file names within the common 255-byte
+    # filesystem limit so an over-long name fails with a clear message rather
+    # than an opaque filesystem error.
+    if len(sanitized.encode("utf-8")) > 200:
+        raise HTTPException(status_code=400, detail="Name is too long (max 200 characters)")
     
     with get_db() as conn:
         cursor = conn.cursor()
@@ -599,11 +605,21 @@ async def rename_video(video_id: int, body: VideoRenameRequest):
         
         old_file_path = video['file_path']
         old_thumb_path = video['thumbnail_path']
-        old_ext = os.path.splitext(old_file_path)[1]  # .mp4
+        old_ext = os.path.splitext(old_file_path)[1] or ".mp4"
         
-        # Structure: {job_folder}/{video_id}_{name}/{name}.mp4
+        # Structure: {job_folder}/{video_id}_{name}/{name}.mp4. Derive the job
+        # folder from the current path so the video stays grouped with its job.
         old_video_dir = os.path.dirname(old_file_path)
-        job_folder = os.path.dirname(old_video_dir)
+        old_video_dir_name = os.path.basename(old_video_dir) if old_video_dir else ""
+        # Rows written before the per-video folder layout live beside the job
+        # (or at the timelapses root); only relocate a real per-video folder,
+        # which is always nested one level below its job folder.
+        is_video_folder = (
+            bool(old_video_dir)
+            and os.path.dirname(old_video_dir) != ""
+            and old_video_dir_name.startswith(f"{video_id}_")
+        )
+        job_folder = os.path.dirname(old_video_dir) if is_video_folder else old_video_dir
         
         new_video_folder = f"{video_id}_{sanitized}"
         new_video_dir = os.path.join(job_folder, new_video_folder)
@@ -613,30 +629,61 @@ async def rename_video(video_id: int, body: VideoRenameRequest):
         abs_old_dir = os.path.join(videos_path, old_video_dir)
         abs_new_dir = os.path.join(videos_path, new_video_dir)
         
-        if abs_old_dir != abs_new_dir and os.path.isdir(abs_old_dir):
-            if os.path.exists(abs_new_dir):
-                raise HTTPException(status_code=409, detail=f"A folder named '{new_video_folder}' already exists")
-            os.rename(abs_old_dir, abs_new_dir)
-        elif not os.path.isdir(abs_old_dir):
-            os.makedirs(abs_new_dir, exist_ok=True)
+        def _move(src: str, dst: str) -> None:
+            """Move a path, falling back to copy+delete when needed.
+
+            A plain os.rename() raises EXDEV/EBUSY on the NFS, SMB and Docker
+            bind mounts self-hosters commonly keep their timelapses on;
+            shutil.move() copies across filesystems instead of failing.
+            """
+            if os.path.exists(src):
+                shutil.move(src, dst)
         
-        # Rename files inside the (now-renamed) folder
-        old_filename = os.path.basename(old_file_path)
-        new_filename = f"{sanitized}{old_ext}"
-        if old_filename != new_filename:
-            abs_old_file = os.path.join(abs_new_dir, old_filename)
-            abs_new_file = os.path.join(abs_new_dir, new_filename)
-            if os.path.exists(abs_old_file):
-                os.rename(abs_old_file, abs_new_file)
+        move_folder = (
+            is_video_folder
+            and os.path.normpath(abs_old_dir) != os.path.normpath(abs_new_dir)
+            and os.path.isdir(abs_old_dir)
+        )
         
-        if old_thumb_path:
-            old_thumb_filename = os.path.basename(old_thumb_path)
-            new_thumb_filename = f"{sanitized}_thumb.jpg"
-            if old_thumb_filename != new_thumb_filename:
-                abs_old_thumb = os.path.join(abs_new_dir, old_thumb_filename)
-                abs_new_thumb = os.path.join(abs_new_dir, new_thumb_filename)
-                if os.path.exists(abs_old_thumb):
-                    os.rename(abs_old_thumb, abs_new_thumb)
+        try:
+            if move_folder:
+                if os.path.exists(abs_new_dir):
+                    raise HTTPException(status_code=409, detail=f"A folder named '{new_video_folder}' already exists")
+                _move(abs_old_dir, abs_new_dir)
+                files_dir = abs_new_dir
+            else:
+                # Fresh folder (or a legacy flat layout): create it and move the
+                # files out of wherever they currently live.
+                os.makedirs(abs_new_dir, exist_ok=True)
+                files_dir = abs_old_dir
+            
+            # Move the video and its thumbnail to match the new display name.
+            old_filename = os.path.basename(old_file_path)
+            new_filename = f"{sanitized}{old_ext}"
+            if old_filename and old_filename != new_filename:
+                _move(os.path.join(files_dir, old_filename),
+                      os.path.join(abs_new_dir, new_filename))
+            
+            if old_thumb_path:
+                old_thumb_filename = os.path.basename(old_thumb_path)
+                new_thumb_filename = f"{sanitized}_thumb.jpg"
+                if old_thumb_filename != new_thumb_filename:
+                    _move(os.path.join(files_dir, old_thumb_filename),
+                          os.path.join(abs_new_dir, new_thumb_filename))
+        except HTTPException:
+            raise
+        except OSError as e:
+            # Best effort: put the folder back so the tree keeps matching the DB.
+            if move_folder and os.path.isdir(abs_new_dir) and not os.path.isdir(abs_old_dir):
+                try:
+                    _move(abs_new_dir, abs_old_dir)
+                except OSError:
+                    logger.exception(f"Could not roll back folder rename for video {video_id}")
+            logger.error(f"Failed to rename video {video_id} on disk: {e}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not rename the files on disk: {e.strerror or e}",
+            )
         
         # Update database
         cursor.execute("""
