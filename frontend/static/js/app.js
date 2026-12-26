@@ -3673,12 +3673,19 @@ async function deleteVideoFromDetail(videoId, videoName) {
     );
 }
 
+let _videoRenameSaving = false;
+
 function startVideoRename() {
     const title = document.getElementById('video-detail-title');
     const input = document.getElementById('video-rename-input');
     const btn = document.getElementById('video-rename-btn');
     const saveBtn = document.getElementById('video-rename-save');
     const cancelBtn = document.getElementById('video-rename-cancel');
+    _videoRenameSaving = false;
+    if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save';
+    }
     
     input.value = title.textContent;
     title.style.display = 'none';
@@ -3709,11 +3716,18 @@ function cancelVideoRename() {
 }
 
 async function saveVideoRename() {
+    if (_videoRenameSaving) return;
     const input = document.getElementById('video-rename-input');
+    const saveBtn = document.getElementById('video-rename-save');
     const newName = input.value.trim();
     if (!newName) {
         showNotification('Name cannot be empty', 'error');
         return;
+    }
+    _videoRenameSaving = true;
+    if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
     }
     try {
         const updated = await apiRequest(`/videos/${_currentVideoDetailId}`, {
@@ -3723,8 +3737,21 @@ async function saveVideoRename() {
         cancelVideoRename();
         loadVideos();
         showNotification(`Video renamed to "${updated.name}"`);
+        // If this timelapse was unplayable due to a stale path left by an old
+        // failed rename, reloading the player makes /download recover the real
+        // file on disk now. A healthy playing video is left undisturbed.
+        const player = document.getElementById('video-detail-player');
+        if (player && (player.error || player.networkState === 3)) {
+            loadVideoDetail(updated.id);
+        }
     } catch (error) {
         showNotification(error.message || 'Failed to rename video', 'error');
+    } finally {
+        _videoRenameSaving = false;
+        if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Save';
+        }
     }
 }
 

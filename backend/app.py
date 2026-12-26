@@ -85,6 +85,26 @@ def _run_thumbnail_backfill():
         logger.error(f"Thumbnail backfill failed: {e}", exc_info=True)
 
 
+def _run_video_path_repair():
+    """Repair DB file paths left stale by previous partial rename attempts."""
+    from .services.video_path_repair import repair_all_video_paths
+    try:
+        repair_all_video_paths()
+    except Exception as e:
+        logger.error(f"Video path repair failed: {e}", exc_info=True)
+
+
+def _run_startup_video_maintenance():
+    """Repair stale video paths first, then backfill missing thumbnails.
+
+    Both steps can be slow on network/disk mounts and must never delay startup;
+    running them in order in one worker avoids concurrent DB writes and lets
+    thumbnail backfill use the repaired paths.
+    """
+    _run_video_path_repair()
+    _run_thumbnail_backfill()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events"""
@@ -109,11 +129,12 @@ async def lifespan(app: FastAPI):
     from .services.import_service import cleanup_stale_staging
     cleanup_stale_staging()
     
-    # Backfill missing thumbnails in the background: extracting frames with
-    # ffmpeg for a large library can take minutes and must not delay startup.
+    # Repair rows broken by earlier partial rename attempts back to the real
+    # file on disk (read-only scan, no file moves), then backfill missing
+    # thumbnails, in the background so startup is never delayed.
     threading.Thread(
-        target=_run_thumbnail_backfill,
-        name="thumbnail-backfill",
+        target=_run_startup_video_maintenance,
+        name="video-maintenance",
         daemon=True,
     ).start()
 

@@ -5,9 +5,9 @@ from fastapi import APIRouter, HTTPException, BackgroundTasks, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional
+import asyncio
 import json
 import os
-import shutil
 import sqlite3
 import logging
 
@@ -26,6 +26,8 @@ from ..utils import get_now, to_iso
 from ..helpers.db_helpers import get_or_404, normalize_favorite, fetch_tags_for_videos, fetch_tags_for_jobs, set_video_tags
 from ..helpers.template_vars import build_datetime_vars
 from ..helpers.file_helpers import delete_video_files, resolve_video_path, make_relative, cleanup_empty_parents, sanitize_directory_name
+from ..helpers.video_path_recovery import is_intact_video_file
+from ..services.video_path_repair import recover_and_persist_video_paths
 from ..services.event_service import add_event
 
 router = APIRouter()
@@ -43,17 +45,17 @@ async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
     """
     with get_db() as conn:
         cursor = conn.cursor()
-        
+
         # Verify job exists
         job_dict = get_or_404(cursor,
             "SELECT * FROM jobs WHERE id = ?",
             (video.job_id,), "Job not found")
-        
+
         # Always use the global timelapses path from settings
         from ..services.import_service import get_timelapses_path
         from ..services.text_overlay import job_overlay_config, overlay_target
         videos_path = get_timelapses_path()
-        
+
         sanitized_job = sanitize_directory_name(job_dict['name'])
         sanitized_video = sanitize_directory_name(video.name)
         if not sanitized_video:
@@ -91,28 +93,28 @@ async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
                 json.dumps(variant_overlay) if variant_overlay else None,
                 now
             ))
-            
+
             video_id = cursor.lastrowid
-            
+
             # Create folder structure: {job_id}_{job_name}/{video_id}_{video_name}/
             job_folder = f"{video.job_id}_{sanitized_job}"
             video_folder = f"{video_id}_{variant_name}"
             video_dir = os.path.join(videos_path, job_folder, video_folder)
             os.makedirs(video_dir, exist_ok=True)
-            
+
             output_path = os.path.join(video_dir, f"{variant_name}.mp4")
             rel_output = make_relative(output_path, videos_path)
             cursor.execute(
                 "UPDATE processed_videos SET file_path = ? WHERE id = ?",
                 (rel_output, video_id)
             )
-            
+
             # Set tags if provided
             if video.tag_ids:
                 set_video_tags(cursor, video_id, video.tag_ids)
-            
+
             logger.info(f"Started video processing for job '{job_dict['name']}' (ID: {video.job_id}) - Video: {variant_name}, Resolution: {video.resolution}, FPS: {video.framerate}")
-            
+
             # Start video processing in background
             background_tasks.add_task(
                 process_video,
@@ -131,7 +133,7 @@ async def create_video(video: VideoCreate, background_tasks: BackgroundTasks):
                 encoder=video.encoder
             )
             created_ids.append(video_id)
-        
+
         cursor.execute("SELECT * FROM processed_videos WHERE id = ?", (created_ids[0],))
         return dict_from_row(cursor.fetchone())
 
@@ -433,7 +435,7 @@ async def list_videos(
     """List all processed videos with optional filtering"""
     with get_db() as conn:
         cursor = conn.cursor()
-        
+
         query = """
             SELECT v.*, COALESCE(v.job_name, j.name) as job_name
             FROM processed_videos v
@@ -441,32 +443,32 @@ async def list_videos(
             WHERE 1=1
         """
         params = []
-        
+
         if job_id is not None:
             query += " AND v.job_id = ?"
             params.append(job_id)
-        
+
         if status is not None:
             query += " AND v.status = ?"
             params.append(status)
-        
+
         if favorites_only:
             query += " AND v.is_favorite = 1"
-        
+
         query += " ORDER BY v.created_at DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
-        
+
         cursor.execute(query, params)
         rows = cursor.fetchall()
         video_ids = [row['id'] for row in rows]
-        
+
         # Batch-fetch video-specific tags
         video_tags_map = fetch_tags_for_videos(cursor, video_ids)
-        
+
         # Batch-fetch inherited job tags
         job_ids = list(set(row['job_id'] for row in rows if row['job_id']))
         job_tags_map = fetch_tags_for_jobs(cursor, job_ids) if job_ids else {}
-        
+
         videos = []
         for row in rows:
             video_dict = dict_from_row(row)
@@ -500,7 +502,8 @@ async def download_multiple_videos(ids: str = Query(..., description="Comma-sepa
         cursor = conn.cursor()
         placeholders = ",".join("?" for _ in video_ids)
         cursor.execute(
-            f"SELECT id, file_path, name, status FROM processed_videos WHERE id IN ({placeholders})",
+            f"SELECT id, file_path, thumbnail_path, file_size, name, status "
+            f"FROM processed_videos WHERE id IN ({placeholders})",
             video_ids
         )
         videos = [dict_from_row(row) for row in cursor.fetchall()]
@@ -511,8 +514,15 @@ async def download_multiple_videos(ids: str = Query(..., description="Comma-sepa
 
     ready = []
     for v in completed:
-        abs_path = resolve_video_path(v["file_path"])
-        if os.path.exists(abs_path):
+        file_path = v["file_path"]
+        abs_path = resolve_video_path(file_path)
+        if not is_intact_video_file(abs_path, v.get("file_size")):
+            file_path, _ = await asyncio.to_thread(
+                recover_and_persist_video_paths,
+                v["id"], file_path, v.get("thumbnail_path"), v.get("file_size"),
+            )
+            abs_path = resolve_video_path(file_path)
+        if os.path.isfile(abs_path):
             ready.append((v["name"], abs_path))
 
     if not ready:
@@ -570,366 +580,51 @@ class VideoRenameRequest(BaseModel):
 
 @router.patch("/{video_id}", response_model=VideoResponse)
 async def rename_video(video_id: int, body: VideoRenameRequest):
-    """Rename a video: updates display name, folder, files, and thumbnail on disk and in DB."""
+    """Rename a video's display name. Database metadata only, never disk I/O.
+
+    The display name is metadata only. Previous versions moved the
+    (multi-hundred-MB) video folder/files inside this request, which could
+    block the whole server on network/Docker bind mounts, leave the database
+    pointing at a missing/partial copy if interrupted, and make the timelapse
+    unplayable. The file paths stay untouched, so playback can never break.
+    Stale paths left by older failed renames are repaired read-only on
+    startup and lazily on playback/download/thumbnail requests.
+    """
     new_name = body.name.strip()
     if not new_name:
         raise HTTPException(status_code=400, detail="Name must not be empty")
-    
-    # Sanitize: remove characters unsafe for filenames
+
+    # Sanitize: remove characters unsafe for filenames (used for the length
+    # limit only; the display name is never used to build filesystem paths).
     sanitized = "".join(c for c in new_name if c not in r'\/:*?"<>|').strip()
     if not sanitized:
         raise HTTPException(status_code=400, detail="Name contains only invalid characters")
-    # Keep the derived folder and file names within the common 255-byte
-    # filesystem limit so an over-long name fails with a clear message rather
-    # than an opaque filesystem error.
     if len(sanitized.encode("utf-8")) > 200:
         raise HTTPException(status_code=400, detail="Name is too long (max 200 characters)")
-    
+
     with get_db() as conn:
         cursor = conn.cursor()
         video = get_or_404(cursor,
-            "SELECT * FROM processed_videos WHERE id = ?",
+            "SELECT id, name FROM processed_videos WHERE id = ?",
             (video_id,), "Video not found")
-        
-        if video['name'] == new_name:
-            video_dict = dict_from_row(cursor.execute("""
-                SELECT v.*, COALESCE(v.job_name, j.name) as job_name
-                FROM processed_videos v LEFT JOIN jobs j ON v.job_id = j.id
-                WHERE v.id = ?
-            """, (video_id,)).fetchone())
-            normalize_favorite(video_dict)
-            video_dict['tags'] = fetch_tags_for_videos(cursor, [video_id]).get(video_id, [])
-            return video_dict
-        
-        from ..services.import_service import get_timelapses_path
-        videos_path = get_timelapses_path()
-        
-        old_file_path = video['file_path']
-        old_thumb_path = video['thumbnail_path']
-        old_ext = os.path.splitext(old_file_path)[1] or ".mp4"
-        
-        # Structure: {job_folder}/{video_id}_{name}/{name}.mp4. Derive the job
-        # folder from the current path so the video stays grouped with its job.
-        old_video_dir = os.path.dirname(old_file_path)
-        old_video_dir_name = os.path.basename(old_video_dir) if old_video_dir else ""
-        # Rows written before the per-video folder layout live beside the job
-        # (or at the timelapses root); only relocate a real per-video folder,
-        # which is always nested one level below its job folder.
-        is_video_folder = (
-            bool(old_video_dir)
-            and os.path.dirname(old_video_dir) != ""
-            and old_video_dir_name.startswith(f"{video_id}_")
-        )
-        job_folder = os.path.dirname(old_video_dir) if is_video_folder else old_video_dir
-        
-        new_video_folder = f"{video_id}_{sanitized}"
-        new_video_dir = os.path.join(job_folder, new_video_folder)
-        new_file_path = os.path.join(new_video_dir, f"{sanitized}{old_ext}")
-        new_thumb_path = os.path.join(new_video_dir, f"{sanitized}_thumb.jpg") if old_thumb_path else None
-        
-        abs_old_dir = os.path.join(videos_path, old_video_dir)
-        abs_new_dir = os.path.join(videos_path, new_video_dir)
-
-        old_filename = os.path.basename(old_file_path) if old_file_path else ""
-        new_filename = f"{sanitized}{old_ext}"
-        old_thumb_filename = os.path.basename(old_thumb_path) if old_thumb_path else ""
-        new_thumb_filename = f"{sanitized}_thumb.jpg"
-
-        abs_old_video_file = os.path.join(abs_old_dir, old_filename) if old_filename else ""
-        abs_new_video_file = os.path.join(abs_new_dir, new_filename)
-        abs_old_thumb_file = os.path.join(abs_old_dir, old_thumb_filename) if old_thumb_filename else ""
-        abs_new_thumb_file = os.path.join(abs_new_dir, new_thumb_filename)
-
-        created_new_dir = False
-        per_video_folder_rename = (
-            is_video_folder
-            and os.path.normpath(abs_old_dir) != os.path.normpath(abs_new_dir)
-        )
-
-        def _move(src: str, dst: str) -> None:
-            """Move a path, falling back to copy+delete when needed.
-
-            A plain os.rename() raises EXDEV/EBUSY on the NFS, SMB and Docker
-            bind mounts self-hosters commonly keep their timelapses on;
-            shutil.move() copies across filesystems instead of failing.
-            """
-            if os.path.exists(src):
-                shutil.move(src, dst)
-
-        def _merge_into(src_dir: str, dst_dir: str, overwrite: bool) -> None:
-            """Merge src_dir's entries into dst_dir and remove src_dir.
-
-            Used to recover from a prior partial rename that left both the old
-            and a new folder on disk. With overwrite=False an existing
-            destination copy wins and the duplicate source copy is discarded.
-            """
-            os.makedirs(dst_dir, exist_ok=True)
-            for entry in os.listdir(src_dir):
-                src = os.path.join(src_dir, entry)
-                dst = os.path.join(dst_dir, entry)
-                if os.path.isdir(src) and not os.path.islink(src):
-                    if os.path.isdir(dst) and not os.path.islink(dst):
-                        _merge_into(src, dst, overwrite)
-                        continue
-                    if os.path.exists(dst):
-                        if os.path.isdir(dst) and not os.path.islink(dst):
-                            shutil.rmtree(dst)
-                        else:
-                            os.remove(dst)
-                    _move(src, dst)
-                else:
-                    if os.path.isdir(dst) and not os.path.islink(dst):
-                        if overwrite:
-                            shutil.rmtree(dst)
-                            _move(src, dst)
-                        else:
-                            os.remove(src)
-                    elif os.path.exists(dst):
-                        if overwrite:
-                            os.remove(dst)
-                            _move(src, dst)
-                        else:
-                            os.remove(src)
-                    else:
-                        _move(src, dst)
-            os.rmdir(src_dir)
-
-        def _rollback_disk() -> None:
-            """Return the files to the paths the database still references."""
-            try:
-                if per_video_folder_rename:
-                    if os.path.isdir(abs_new_dir):
-                        if os.path.isdir(abs_old_dir):
-                            _merge_into(abs_new_dir, abs_old_dir, overwrite=False)
-                        else:
-                            os.makedirs(os.path.dirname(abs_old_dir), exist_ok=True)
-                            _move(abs_new_dir, abs_old_dir)
-                    pairs = [(old_filename, new_filename)]
-                    if old_thumb_path:
-                        pairs.append((old_thumb_filename, new_thumb_filename))
-                    for old_name, new_name_file in pairs:
-                        if not old_name or old_name == new_name_file:
-                            continue
-                        target = os.path.join(abs_old_dir, old_name)
-                        renamed = os.path.join(abs_old_dir, new_name_file)
-                        if os.path.isfile(renamed) and not os.path.exists(target):
-                            _move(renamed, target)
-                else:
-                    pairs = [(old_filename, new_filename)]
-                    if old_thumb_path:
-                        pairs.append((old_thumb_filename, new_thumb_filename))
-                    for old_name, new_name_file in pairs:
-                        if not old_name:
-                            continue
-                        target = os.path.join(abs_old_dir, old_name)
-                        if os.path.exists(target):
-                            continue
-                        candidates = [
-                            os.path.join(abs_new_dir, new_name_file),
-                            os.path.join(abs_new_dir, old_name),
-                        ]
-                        if old_name != new_name_file:
-                            candidates.append(os.path.join(abs_old_dir, new_name_file))
-                        for candidate in candidates:
-                            if (
-                                os.path.normpath(candidate) != os.path.normpath(target)
-                                and os.path.isfile(candidate)
-                            ):
-                                _move(candidate, target)
-                                break
-                    if (
-                        created_new_dir
-                        and os.path.normpath(abs_new_dir) != os.path.normpath(abs_old_dir)
-                        and os.path.isdir(abs_new_dir)
-                    ):
-                        try:
-                            os.rmdir(abs_new_dir)
-                        except OSError:
-                            pass
-            except Exception:
-                logger.exception(f"Could not roll back failed rename for video {video_id}")
-
+        old_name = video['name']
         try:
-            if per_video_folder_rename:
-                job_abs_dir = os.path.dirname(abs_old_dir)
-                prefix = f"{video_id}_"
-                candidates = []
-                try:
-                    for entry in os.listdir(job_abs_dir):
-                        path = os.path.join(job_abs_dir, entry)
-                        if entry.startswith(prefix) and os.path.isdir(path):
-                            candidates.append(path)
-                except OSError:
-                    candidates = []
-
-                def _contains_video(folder: str) -> bool:
-                    try:
-                        for entry in os.listdir(folder):
-                            low = entry.lower()
-                            if low.endswith(old_ext.lower()) and not low.endswith("_thumb.jpg"):
-                                return True
-                    except OSError:
-                        pass
-                    return False
-
-                if not candidates:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"Video folder for '{video['name']}' was not found on disk",
-                    )
-
-                norm_old = os.path.normpath(abs_old_dir)
-                norm_new = os.path.normpath(abs_new_dir)
-                # Recover from a prior partial rename: if the folder was already
-                # moved to the requested name (or to another name), adopt it
-                # instead of failing with "folder already exists".
-                if not any(os.path.normpath(c) == norm_new for c in candidates):
-                    source = next((c for c in candidates if os.path.normpath(c) == norm_old), None)
-                    if source is None:
-                        source = next((c for c in candidates if _contains_video(c)), None)
-                    if source is None:
-                        source = sorted(candidates)[0]
-                    os.makedirs(os.path.dirname(abs_new_dir), exist_ok=True)
-                    _move(source, abs_new_dir)
-                    candidates = [
-                        c for c in candidates
-                        if os.path.normpath(c) != os.path.normpath(source)
-                    ]
-
-                def _candidate_priority(path: str):
-                    norm = os.path.normpath(path)
-                    if norm == norm_old:
-                        return (0, norm)
-                    if _contains_video(path):
-                        return (1, norm)
-                    return (2, norm)
-
-                for candidate in sorted(candidates, key=_candidate_priority):
-                    if os.path.normpath(candidate) == norm_new:
-                        continue
-                    # Prefer the DB-referenced old folder's contents on collision.
-                    _merge_into(
-                        candidate,
-                        abs_new_dir,
-                        overwrite=os.path.normpath(candidate) == norm_old,
-                    )
-            else:
-                # Fresh folder (or a legacy flat layout): create it and move the
-                # files out of wherever they currently live.
-                if not os.path.isdir(abs_new_dir):
-                    created_new_dir = True
-                    os.makedirs(abs_new_dir, exist_ok=True)
-
-            def _place_file(old_name: str, new_name_file: str, target: str, is_video: bool) -> bool:
-                candidates = []
-                if old_name:
-                    for source_dir in (abs_old_dir, abs_new_dir):
-                        candidate = os.path.join(source_dir, old_name)
-                        if (
-                            os.path.isfile(candidate)
-                            and os.path.normpath(candidate) != os.path.normpath(target)
-                        ):
-                            candidates.append(candidate)
-                if os.path.isfile(target):
-                    # Prefer an intact source copy over a smaller/partial copy
-                    # left behind by an interrupted cross-device move.
-                    for candidate in candidates:
-                        try:
-                            if os.path.getsize(candidate) != os.path.getsize(target):
-                                os.remove(target)
-                                _move(candidate, target)
-                        except OSError:
-                            pass
-                        if os.path.isfile(target):
-                            break
-                    return True
-                for candidate in candidates:
-                    _move(candidate, target)
-                    if os.path.isfile(target):
-                        return True
-                # A prior partial rename may have left the file under another
-                # name inside this video's own folder; adopt a sole match.
-                if os.path.isdir(abs_new_dir):
-                    matches = []
-                    for entry in os.listdir(abs_new_dir):
-                        path = os.path.join(abs_new_dir, entry)
-                        if not os.path.isfile(path) or os.path.normpath(path) == os.path.normpath(target):
-                            continue
-                        low = entry.lower()
-                        if is_video:
-                            if low.endswith(old_ext.lower()) and not low.endswith("_thumb.jpg"):
-                                matches.append(path)
-                        elif low.endswith("_thumb.jpg"):
-                            matches.append(path)
-                    if len(matches) == 1:
-                        _move(matches[0], target)
-                        if os.path.isfile(target):
-                            return True
-                return False
-
-            # Move the video and its thumbnail to match the new display name.
-            if not _place_file(old_filename, new_filename, abs_new_video_file, is_video=True):
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Video file for '{video['name']}' was not found on disk",
-                )
-            if old_thumb_path:
-                _place_file(old_thumb_filename, new_thumb_filename, abs_new_thumb_file, is_video=False)
-
-            # Update database and commit inside the guarded block so a DB
-            # failure rolls the files back instead of leaving the row pointing
-            # at a folder that was already renamed.
-            cursor.execute("""
-                UPDATE processed_videos
-                SET name = ?, file_path = ?, thumbnail_path = ?
-                WHERE id = ?
-            """, (new_name, new_file_path, new_thumb_path, video_id))
+            cursor.execute(
+                "UPDATE processed_videos SET name = ? WHERE id = ?",
+                (new_name, video_id),
+            )
             conn.commit()
-        except HTTPException:
-            _rollback_disk()
-            raise
-        except Exception as e:
-            _rollback_disk()
-            logger.error(f"Failed to rename video {video_id}: {e}")
-            if isinstance(e, sqlite3.Error):
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Could not update the video in the database: {e}",
-                )
+        except sqlite3.Error as e:
+            conn.rollback()
+            logger.error(f"Failed to save rename for video {video_id}: {e}")
             raise HTTPException(
                 status_code=500,
-                detail=f"Could not rename the files on disk: {getattr(e, 'strerror', None) or e}",
+                detail=f"Could not save the new name in the database: {e}",
             )
 
-        # The rename is committed: clean up old-named leftovers/duplicates from
-        # recovered partial states on a best-effort basis.
-        stale_paths = []
-        if abs_old_video_file:
-            stale_paths.append(abs_old_video_file)
-        if abs_old_thumb_file:
-            stale_paths.append(abs_old_thumb_file)
-        if old_filename and old_filename != new_filename:
-            stale_paths.append(os.path.join(abs_new_dir, old_filename))
-        if old_thumb_path and old_thumb_filename and old_thumb_filename != new_thumb_filename:
-            stale_paths.append(os.path.join(abs_new_dir, old_thumb_filename))
-        protected_paths = {
-            os.path.normpath(abs_new_video_file),
-            os.path.normpath(abs_new_thumb_file),
-        }
-        seen_stale = set()
-        for stale in stale_paths:
-            norm_stale = os.path.normpath(stale)
-            if norm_stale in protected_paths or norm_stale in seen_stale:
-                continue
-            seen_stale.add(norm_stale)
-            if os.path.isfile(stale):
-                try:
-                    os.remove(stale)
-                except OSError:
-                    logger.warning(f"Could not remove stale file after rename: {stale}")
-        
-        logger.info(f"Renamed video {video_id}: '{video['name']}' -> '{new_name}'")
-        
+        if old_name != new_name:
+            logger.info(f"Renamed video {video_id}: '{old_name}' -> '{new_name}'")
+
         video_dict = dict_from_row(cursor.execute("""
             SELECT v.*, COALESCE(v.job_name, j.name) as job_name
             FROM processed_videos v LEFT JOIN jobs j ON v.job_id = j.id
@@ -983,20 +678,28 @@ async def check_video_file(video_id: int):
     with get_db() as conn:
         cursor = conn.cursor()
         vid = get_or_404(cursor,
-            "SELECT file_path, status FROM processed_videos WHERE id = ?",
+            "SELECT file_path, thumbnail_path, file_size, status FROM processed_videos WHERE id = ?",
             (video_id,), "Video not found")
-        
+
         if vid['status'] != "completed":
             return {"accessible": False, "reason": "Video is still processing"}
-        
-        abs_path = resolve_video_path(vid['file_path'])
-        if not os.path.exists(abs_path):
-            return {"accessible": False, "reason": "Video file not found on disk"}
-        
-        if not os.access(abs_path, os.R_OK):
-            return {"accessible": False, "reason": "No read permission for video file"}
-        
-        return {"accessible": True, "reason": None}
+        file_path = vid['file_path']
+        thumbnail_path = vid['thumbnail_path']
+        file_size = vid['file_size']
+
+    abs_path = resolve_video_path(file_path)
+    if not is_intact_video_file(abs_path, file_size):
+        file_path, _ = await asyncio.to_thread(
+            recover_and_persist_video_paths, video_id, file_path, thumbnail_path, file_size,
+        )
+        abs_path = resolve_video_path(file_path)
+    if not os.path.isfile(abs_path):
+        return {"accessible": False, "reason": "Video file not found on disk"}
+
+    if not os.access(abs_path, os.R_OK):
+        return {"accessible": False, "reason": "No read permission for video file"}
+
+    return {"accessible": True, "reason": None}
 
 
 @router.get("/{video_id}/thumbnail")
@@ -1005,16 +708,32 @@ async def get_video_thumbnail(video_id: int):
     with get_db() as conn:
         cursor = conn.cursor()
         vid = get_or_404(cursor,
-            "SELECT thumbnail_path, status FROM processed_videos WHERE id = ?",
+            "SELECT file_path, thumbnail_path, file_size, status FROM processed_videos WHERE id = ?",
             (video_id,), "Video not found")
-        
-        if not vid['thumbnail_path']:
-            raise HTTPException(status_code=404, detail="Thumbnail not available")
-        abs_thumb = resolve_video_path(vid['thumbnail_path'])
-        if not os.path.exists(abs_thumb):
-            raise HTTPException(status_code=404, detail="Thumbnail not available")
-        
-        return FileResponse(abs_thumb, media_type="image/jpeg")
+
+        file_path = vid['file_path']
+        thumbnail_path = vid['thumbnail_path']
+        file_size = vid['file_size']
+
+    def _thumb_available(path: str) -> bool:
+        if not path:
+            return False
+        abs_p = resolve_video_path(path)
+        try:
+            return os.path.isfile(abs_p) and os.path.getsize(abs_p) > 0
+        except OSError:
+            return False
+
+    abs_thumb = resolve_video_path(thumbnail_path) if thumbnail_path else ""
+    if not _thumb_available(thumbnail_path):
+        _, thumbnail_path = await asyncio.to_thread(
+            recover_and_persist_video_paths, video_id, file_path, thumbnail_path, file_size,
+        )
+        abs_thumb = resolve_video_path(thumbnail_path) if thumbnail_path else ""
+    if not thumbnail_path or not _thumb_available(thumbnail_path):
+        raise HTTPException(status_code=404, detail="Thumbnail not available")
+
+    return FileResponse(abs_thumb, media_type="image/jpeg")
 
 
 @router.get("/{video_id}/download")
@@ -1023,21 +742,30 @@ async def download_video(video_id: int):
     with get_db() as conn:
         cursor = conn.cursor()
         vid = get_or_404(cursor,
-            "SELECT file_path, name, status FROM processed_videos WHERE id = ?",
+            "SELECT file_path, thumbnail_path, file_size, name, status FROM processed_videos WHERE id = ?",
             (video_id,), "Video not found")
-        
+
         if vid['status'] != "completed":
             raise HTTPException(status_code=400, detail="Video is not ready for download")
-        
-        abs_path = resolve_video_path(vid['file_path'])
-        if not os.path.exists(abs_path):
-            raise HTTPException(status_code=404, detail="Video file not found on disk")
-        
-        return FileResponse(
-            abs_path,
-            media_type="video/mp4",
-            filename=f"{vid['name'].replace(' ', '_')}.mp4"
+        file_path = vid['file_path']
+        thumbnail_path = vid['thumbnail_path']
+        file_size = vid['file_size']
+        name = vid['name']
+
+    abs_path = resolve_video_path(file_path)
+    if not is_intact_video_file(abs_path, file_size):
+        file_path, _ = await asyncio.to_thread(
+            recover_and_persist_video_paths, video_id, file_path, thumbnail_path, file_size,
         )
+        abs_path = resolve_video_path(file_path)
+    if not os.path.isfile(abs_path):
+        raise HTTPException(status_code=404, detail="Video file not found on disk")
+
+    return FileResponse(
+        abs_path,
+        media_type="video/mp4",
+        filename=f"{name.replace(' ', '_')}.mp4"
+    )
 
 
 @router.get("/{video_id}/gif")
@@ -1051,15 +779,24 @@ async def download_video_as_gif(
     with get_db() as conn:
         cursor = conn.cursor()
         vid = get_or_404(cursor,
-            "SELECT file_path, name, status FROM processed_videos WHERE id = ?",
+            "SELECT file_path, thumbnail_path, file_size, name, status FROM processed_videos WHERE id = ?",
             (video_id,), "Video not found")
 
         if vid['status'] != "completed":
             raise HTTPException(status_code=400, detail="Video is not ready")
+        file_path = vid['file_path']
+        thumbnail_path = vid['thumbnail_path']
+        file_size = vid['file_size']
+        name = vid['name']
 
-        abs_path = resolve_video_path(vid['file_path'])
-        if not os.path.exists(abs_path):
-            raise HTTPException(status_code=404, detail="Video file not found on disk")
+    abs_path = resolve_video_path(file_path)
+    if not is_intact_video_file(abs_path, file_size):
+        file_path, _ = await asyncio.to_thread(
+            recover_and_persist_video_paths, video_id, file_path, thumbnail_path, file_size,
+        )
+        abs_path = resolve_video_path(file_path)
+    if not os.path.isfile(abs_path):
+        raise HTTPException(status_code=404, detail="Video file not found on disk")
 
     try:
         gif_path = generate_gif(abs_path, loop=loop)
@@ -1091,7 +828,7 @@ async def cancel_video_build(video_id: int):
             (video_id,), "Video not found")
         if vid['status'] != 'processing':
             raise HTTPException(status_code=400, detail="Video is not currently processing")
-    
+
     if cancel_video(video_id):
         return {"status": "cancelled"}
     raise HTTPException(status_code=400, detail="No active build process found")
@@ -1102,23 +839,23 @@ async def delete_video(video_id: int):
     """Delete a processed video"""
     with get_db() as conn:
         cursor = conn.cursor()
-        
+
         vid = get_or_404(cursor,
             "SELECT name, file_path, thumbnail_path FROM processed_videos WHERE id = ?",
             (video_id,), "Video not found")
-        
+
         # Delete files
         abs_fp = resolve_video_path(vid['file_path'])
         abs_thumb = resolve_video_path(vid['thumbnail_path']) if vid.get('thumbnail_path') else None
         delete_video_files(abs_fp, abs_thumb)
-        
+
         # Clean up empty parent folders
         from ..services.import_service import get_timelapses_path
         cleanup_empty_parents(abs_fp, get_timelapses_path())
-        
+
         # Delete record
         cursor.execute("DELETE FROM processed_videos WHERE id = ?", (video_id,))
-        
+
         add_event(f"Video '{vid['name']}' deleted", "video", {"video_id": video_id})
         logger.info(f"Deleted video '{vid['name']}' (ID: {video_id})")
 
@@ -1132,10 +869,10 @@ async def delete_multiple_videos(request: BulkDeleteRequest):
     """Delete multiple processed videos"""
     deleted = 0
     deleted_names = []
-    
+
     with get_db() as conn:
         cursor = conn.cursor()
-        
+
         for video_id in request.video_ids:
             from ..helpers.db_helpers import fetch_one
             vid = fetch_one(cursor,
@@ -1143,7 +880,7 @@ async def delete_multiple_videos(request: BulkDeleteRequest):
                 (video_id,))
             if not vid:
                 continue
-            
+
             delete_video_files(
                 resolve_video_path(vid['file_path']),
                 resolve_video_path(vid['thumbnail_path']) if vid.get('thumbnail_path') else None
@@ -1151,17 +888,17 @@ async def delete_multiple_videos(request: BulkDeleteRequest):
             _abs_fp = resolve_video_path(vid['file_path'])
             from ..services.import_service import get_timelapses_path
             cleanup_empty_parents(_abs_fp, get_timelapses_path())
-            
+
             cursor.execute("DELETE FROM processed_videos WHERE id = ?", (video_id,))
             deleted += 1
             deleted_names.append(vid['name'])
             logger.info(f"Deleted video '{vid['name']}' (ID: {video_id})")
-    
+
     if deleted == 1:
         add_event(f"Video '{deleted_names[0]}' deleted", "video")
     elif deleted > 1:
         add_event(f"{deleted} videos deleted", "video")
-    
+
     return {"deleted": deleted, "requested": len(request.video_ids)}
 
 
@@ -1175,10 +912,10 @@ async def set_video_favorites(request: BulkFavoriteRequest):
     """Set or unset favorite status on multiple videos"""
     if not request.ids:
         raise HTTPException(status_code=400, detail="No video IDs provided")
-    
+
     value = 1 if request.is_favorite else 0
     placeholders = ','.join('?' * len(request.ids))
-    
+
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -1186,7 +923,7 @@ async def set_video_favorites(request: BulkFavoriteRequest):
             [value] + request.ids
         )
         updated = cursor.rowcount
-    
+
     return {"updated": updated, "requested": len(request.ids)}
 
 
