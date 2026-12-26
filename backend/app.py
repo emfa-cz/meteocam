@@ -95,13 +95,18 @@ def _run_video_path_repair():
 
 
 def _run_startup_video_maintenance():
-    """Repair stale video paths first, then backfill missing thumbnails.
+    """Repair stale paths/disk names first, then backfill missing thumbnails.
 
-    Both steps can be slow on network/disk mounts and must never delay startup;
+    All steps can be slow on network/disk mounts and must never delay startup;
     running them in order in one worker avoids concurrent DB writes and lets
     thumbnail backfill use the repaired paths.
     """
     _run_video_path_repair()
+    from .services.video_rename_service import reconcile_all_video_disk_names
+    try:
+        reconcile_all_video_disk_names()
+    except Exception as e:
+        logger.error(f"Video disk-name reconcile failed: {e}", exc_info=True)
     _run_thumbnail_backfill()
 
 
@@ -129,9 +134,11 @@ async def lifespan(app: FastAPI):
     from .services.import_service import cleanup_stale_staging
     cleanup_stale_staging()
     
-    # Repair rows broken by earlier partial rename attempts back to the real
-    # file on disk (read-only scan, no file moves), then backfill missing
-    # thumbnails, in the background so startup is never delayed.
+    # Repair rows/paths broken by earlier partial rename attempts, sync on-disk
+    # folder/file names with display names left app-only by metadata-only
+    # versions, then backfill missing thumbnails — all in one background worker
+    # so startup is never delayed and network filesystem scans cannot block the
+    # event loop.
     threading.Thread(
         target=_run_startup_video_maintenance,
         name="video-maintenance",

@@ -8,7 +8,6 @@ from typing import List, Optional
 import asyncio
 import json
 import os
-import sqlite3
 import logging
 
 from ..models import (
@@ -28,6 +27,11 @@ from ..helpers.template_vars import build_datetime_vars
 from ..helpers.file_helpers import delete_video_files, resolve_video_path, make_relative, cleanup_empty_parents, sanitize_directory_name
 from ..helpers.video_path_recovery import is_intact_video_file
 from ..services.video_path_repair import recover_and_persist_video_paths
+from ..services.video_rename_service import (
+    VideoNotFoundError,
+    VideoRenameStorageError,
+    perform_video_rename,
+)
 from ..services.event_service import add_event
 
 router = APIRouter()
@@ -580,51 +584,37 @@ class VideoRenameRequest(BaseModel):
 
 @router.patch("/{video_id}", response_model=VideoResponse)
 async def rename_video(video_id: int, body: VideoRenameRequest):
-    """Rename a video's display name. Database metadata only, never disk I/O.
+    """Rename a timelapse's display name and its folder/files on disk.
 
-    The display name is metadata only. Previous versions moved the
-    (multi-hundred-MB) video folder/files inside this request, which could
-    block the whole server on network/Docker bind mounts, leave the database
-    pointing at a missing/partial copy if interrupted, and make the timelapse
-    unplayable. The file paths stay untouched, so playback can never break.
-    Stale paths left by older failed renames are repaired read-only on
-    startup and lazily on playback/download/thumbnail requests.
+    The disk work runs in a worker thread and uses only same-directory atomic
+    renames (never copying the multi-hundred-MB video), so a slow network mount
+    can no longer freeze the whole web UI. Stale/partial states left by older
+    rename attempts are located first and consolidated into the canonical
+    ``{video_id}_{name}/{name}.mp4`` layout; failed disk or DB steps roll back
+    so the timelapse never becomes unplayable or disappears. Repeating the same
+    name also syncs the files left behind by metadata-only versions.
     """
     new_name = body.name.strip()
     if not new_name:
         raise HTTPException(status_code=400, detail="Name must not be empty")
 
-    # Sanitize: remove characters unsafe for filenames (used for the length
-    # limit only; the display name is never used to build filesystem paths).
-    sanitized = "".join(c for c in new_name if c not in r'\/:*?"<>|').strip()
+    sanitized = sanitize_directory_name(new_name)
     if not sanitized:
         raise HTTPException(status_code=400, detail="Name contains only invalid characters")
     if len(sanitized.encode("utf-8")) > 200:
         raise HTTPException(status_code=400, detail="Name is too long (max 200 characters)")
 
+    try:
+        await asyncio.to_thread(
+            perform_video_rename, video_id, new_name, sanitized
+        )
+    except VideoNotFoundError:
+        raise HTTPException(status_code=404, detail="Video not found")
+    except VideoRenameStorageError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
     with get_db() as conn:
         cursor = conn.cursor()
-        video = get_or_404(cursor,
-            "SELECT id, name FROM processed_videos WHERE id = ?",
-            (video_id,), "Video not found")
-        old_name = video['name']
-        try:
-            cursor.execute(
-                "UPDATE processed_videos SET name = ? WHERE id = ?",
-                (new_name, video_id),
-            )
-            conn.commit()
-        except sqlite3.Error as e:
-            conn.rollback()
-            logger.error(f"Failed to save rename for video {video_id}: {e}")
-            raise HTTPException(
-                status_code=500,
-                detail=f"Could not save the new name in the database: {e}",
-            )
-
-        if old_name != new_name:
-            logger.info(f"Renamed video {video_id}: '{old_name}' -> '{new_name}'")
-
         video_dict = dict_from_row(cursor.execute("""
             SELECT v.*, COALESCE(v.job_name, j.name) as job_name
             FROM processed_videos v LEFT JOIN jobs j ON v.job_id = j.id
