@@ -140,3 +140,155 @@ def test_rename_rejects_overlong_name(isolated_db, videos_base):
 
     assert excinfo.value.status_code == 400
     assert "too long" in excinfo.value.detail.lower()
+
+
+def _seed_video_row(file_path, thumbnail_path=None):
+    """Seed a job + completed video row without writing any files."""
+    with get_db() as conn:
+        job_id = insert_job(conn, name="Test Job", capture_path="1_Test Job")
+        return _insert_video(conn, job_id, "OldName", file_path, thumbnail_path)
+
+
+def _write_named_files(folder, video_name, thumb_name=None):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, video_name), "wb") as handle:
+        handle.write(b"video")
+    if thumb_name:
+        with open(os.path.join(folder, thumb_name), "wb") as handle:
+            handle.write(b"thumb")
+
+
+def test_rename_recovers_when_folder_already_moved(isolated_db, videos_base):
+    """A prior failed rename left the folder moved but files/DB with old names."""
+    video_id = _seed_video_row(
+        "1_Test Job/1_OldName/OldName.mp4",
+        "1_Test Job/1_OldName/OldName_thumb.jpg",
+    )
+    _write_named_files(
+        os.path.join(videos_base, "1_Test Job", "1_New Name"),
+        "OldName.mp4",
+        "OldName_thumb.jpg",
+    )
+
+    result = asyncio.run(rename_video(video_id, VideoRenameRequest(name="New Name")))
+
+    expected_dir = os.path.join("1_Test Job", "1_New Name")
+    assert result["file_path"] == os.path.join(expected_dir, "New Name.mp4")
+    assert result["thumbnail_path"] == os.path.join(expected_dir, "New Name_thumb.jpg")
+    assert os.path.isfile(os.path.join(videos_base, result["file_path"]))
+    assert os.path.isfile(os.path.join(videos_base, result["thumbnail_path"]))
+    assert not os.path.exists(os.path.join(videos_base, "1_Test Job", "1_OldName"))
+
+
+def test_rename_recovers_when_folder_and_files_already_renamed(isolated_db, videos_base):
+    """Re-running a rename that already moved folder+files adopts the result.
+
+    This is the state a timelapse is left in if a previous rename moved the
+    folder and files but the DB update/commit failed: the card 404s and a retry
+    used to fail with "folder already exists".
+    """
+    video_id = _seed_video_row(
+        "1_Test Job/1_OldName/OldName.mp4",
+        "1_Test Job/1_OldName/OldName_thumb.jpg",
+    )
+    _write_named_files(
+        os.path.join(videos_base, "1_Test Job", "1_New Name"),
+        "New Name.mp4",
+        "New Name_thumb.jpg",
+    )
+
+    result = asyncio.run(rename_video(video_id, VideoRenameRequest(name="New Name")))
+
+    expected_dir = os.path.join("1_Test Job", "1_New Name")
+    assert result["name"] == "New Name"
+    assert result["file_path"] == os.path.join(expected_dir, "New Name.mp4")
+    assert result["thumbnail_path"] == os.path.join(expected_dir, "New Name_thumb.jpg")
+    assert os.path.isfile(os.path.join(videos_base, result["file_path"]))
+    assert os.path.isfile(os.path.join(videos_base, result["thumbnail_path"]))
+
+
+def test_rename_merges_duplicate_dest_folder_instead_of_409(isolated_db, videos_base):
+    """Both old and destination folders can exist after an interrupted copy."""
+    video_id = _make_video(
+        videos_base,
+        "1_Test Job/1_OldName/OldName.mp4",
+        "1_Test Job/1_OldName/OldName_thumb.jpg",
+    )
+    # Simulate a cross-device copy that copied the folder but failed before
+    # deleting the source: both old and new folders now exist.
+    _write_named_files(
+        os.path.join(videos_base, "1_Test Job", "1_New Name"),
+        "OldName.mp4",
+        "OldName_thumb.jpg",
+    )
+
+    result = asyncio.run(rename_video(video_id, VideoRenameRequest(name="New Name")))
+
+    expected_dir = os.path.join("1_Test Job", "1_New Name")
+    assert result["file_path"] == os.path.join(expected_dir, "New Name.mp4")
+    assert os.path.isfile(os.path.join(videos_base, result["file_path"]))
+    assert not os.path.exists(os.path.join(videos_base, "1_Test Job", "1_OldName"))
+    assert sorted(os.listdir(os.path.join(videos_base, "1_Test Job", "1_New Name"))) == [
+        "New Name.mp4",
+        "New Name_thumb.jpg",
+    ]
+
+
+def test_rename_adopts_partial_folder_under_a_different_name(isolated_db, videos_base):
+    """Recover a partial rename whose folder was moved to another old target."""
+    video_id = _seed_video_row(
+        "1_Test Job/1_OldName/OldName.mp4",
+        "1_Test Job/1_OldName/OldName_thumb.jpg",
+    )
+    _write_named_files(
+        os.path.join(videos_base, "1_Test Job", "1_Some Other Name"),
+        "OldName.mp4",
+        "OldName_thumb.jpg",
+    )
+
+    result = asyncio.run(rename_video(video_id, VideoRenameRequest(name="New Name")))
+
+    assert result["file_path"] == os.path.join("1_Test Job", "1_New Name", "New Name.mp4")
+    assert os.path.isfile(os.path.join(videos_base, result["file_path"]))
+    assert not os.path.exists(os.path.join(videos_base, "1_Test Job", "1_Some Other Name"))
+
+
+def test_rename_rolls_back_files_when_database_commit_fails(isolated_db, videos_base, monkeypatch):
+    """A DB update/commit failure must restore the old folder and file names."""
+    from contextlib import contextmanager
+    from backend.routers import videos as videos_router
+
+    video_id = _make_video(
+        videos_base,
+        "1_Test Job/1_OldName/OldName.mp4",
+        "1_Test Job/1_OldName/OldName_thumb.jpg",
+    )
+
+    @contextmanager
+    def failing_commit_db():
+        with get_db() as conn:
+            class _FailingCommitConn:
+                def cursor(self):
+                    return conn.cursor()
+
+                def commit(self):
+                    raise RuntimeError("database is locked")
+
+            yield _FailingCommitConn()
+
+    monkeypatch.setattr(videos_router, "get_db", failing_commit_db)
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(rename_video(video_id, VideoRenameRequest(name="New Name")))
+
+    assert excinfo.value.status_code == 500
+    # The folder and filenames are back where the DB row still points.
+    assert os.path.isfile(os.path.join(videos_base, "1_Test Job/1_OldName/OldName.mp4"))
+    assert os.path.isfile(os.path.join(videos_base, "1_Test Job/1_OldName/OldName_thumb.jpg"))
+    assert not os.path.exists(os.path.join(videos_base, "1_Test Job", "1_New Name"))
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT name, file_path FROM processed_videos WHERE id = ?", (video_id,)
+        ).fetchone()
+    assert row["name"] == "OldName"
+    assert row["file_path"] == "1_Test Job/1_OldName/OldName.mp4"

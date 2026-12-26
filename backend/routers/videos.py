@@ -8,6 +8,7 @@ from typing import List, Optional
 import json
 import os
 import shutil
+import sqlite3
 import logging
 
 from ..models import (
@@ -628,7 +629,23 @@ async def rename_video(video_id: int, body: VideoRenameRequest):
         
         abs_old_dir = os.path.join(videos_path, old_video_dir)
         abs_new_dir = os.path.join(videos_path, new_video_dir)
-        
+
+        old_filename = os.path.basename(old_file_path) if old_file_path else ""
+        new_filename = f"{sanitized}{old_ext}"
+        old_thumb_filename = os.path.basename(old_thumb_path) if old_thumb_path else ""
+        new_thumb_filename = f"{sanitized}_thumb.jpg"
+
+        abs_old_video_file = os.path.join(abs_old_dir, old_filename) if old_filename else ""
+        abs_new_video_file = os.path.join(abs_new_dir, new_filename)
+        abs_old_thumb_file = os.path.join(abs_old_dir, old_thumb_filename) if old_thumb_filename else ""
+        abs_new_thumb_file = os.path.join(abs_new_dir, new_thumb_filename)
+
+        created_new_dir = False
+        per_video_folder_rename = (
+            is_video_folder
+            and os.path.normpath(abs_old_dir) != os.path.normpath(abs_new_dir)
+        )
+
         def _move(src: str, dst: str) -> None:
             """Move a path, falling back to copy+delete when needed.
 
@@ -638,59 +655,278 @@ async def rename_video(video_id: int, body: VideoRenameRequest):
             """
             if os.path.exists(src):
                 shutil.move(src, dst)
-        
-        move_folder = (
-            is_video_folder
-            and os.path.normpath(abs_old_dir) != os.path.normpath(abs_new_dir)
-            and os.path.isdir(abs_old_dir)
-        )
-        
+
+        def _merge_into(src_dir: str, dst_dir: str, overwrite: bool) -> None:
+            """Merge src_dir's entries into dst_dir and remove src_dir.
+
+            Used to recover from a prior partial rename that left both the old
+            and a new folder on disk. With overwrite=False an existing
+            destination copy wins and the duplicate source copy is discarded.
+            """
+            os.makedirs(dst_dir, exist_ok=True)
+            for entry in os.listdir(src_dir):
+                src = os.path.join(src_dir, entry)
+                dst = os.path.join(dst_dir, entry)
+                if os.path.isdir(src) and not os.path.islink(src):
+                    if os.path.isdir(dst) and not os.path.islink(dst):
+                        _merge_into(src, dst, overwrite)
+                        continue
+                    if os.path.exists(dst):
+                        if os.path.isdir(dst) and not os.path.islink(dst):
+                            shutil.rmtree(dst)
+                        else:
+                            os.remove(dst)
+                    _move(src, dst)
+                else:
+                    if os.path.isdir(dst) and not os.path.islink(dst):
+                        if overwrite:
+                            shutil.rmtree(dst)
+                            _move(src, dst)
+                        else:
+                            os.remove(src)
+                    elif os.path.exists(dst):
+                        if overwrite:
+                            os.remove(dst)
+                            _move(src, dst)
+                        else:
+                            os.remove(src)
+                    else:
+                        _move(src, dst)
+            os.rmdir(src_dir)
+
+        def _rollback_disk() -> None:
+            """Return the files to the paths the database still references."""
+            try:
+                if per_video_folder_rename:
+                    if os.path.isdir(abs_new_dir):
+                        if os.path.isdir(abs_old_dir):
+                            _merge_into(abs_new_dir, abs_old_dir, overwrite=False)
+                        else:
+                            os.makedirs(os.path.dirname(abs_old_dir), exist_ok=True)
+                            _move(abs_new_dir, abs_old_dir)
+                    pairs = [(old_filename, new_filename)]
+                    if old_thumb_path:
+                        pairs.append((old_thumb_filename, new_thumb_filename))
+                    for old_name, new_name_file in pairs:
+                        if not old_name or old_name == new_name_file:
+                            continue
+                        target = os.path.join(abs_old_dir, old_name)
+                        renamed = os.path.join(abs_old_dir, new_name_file)
+                        if os.path.isfile(renamed) and not os.path.exists(target):
+                            _move(renamed, target)
+                else:
+                    pairs = [(old_filename, new_filename)]
+                    if old_thumb_path:
+                        pairs.append((old_thumb_filename, new_thumb_filename))
+                    for old_name, new_name_file in pairs:
+                        if not old_name:
+                            continue
+                        target = os.path.join(abs_old_dir, old_name)
+                        if os.path.exists(target):
+                            continue
+                        candidates = [
+                            os.path.join(abs_new_dir, new_name_file),
+                            os.path.join(abs_new_dir, old_name),
+                        ]
+                        if old_name != new_name_file:
+                            candidates.append(os.path.join(abs_old_dir, new_name_file))
+                        for candidate in candidates:
+                            if (
+                                os.path.normpath(candidate) != os.path.normpath(target)
+                                and os.path.isfile(candidate)
+                            ):
+                                _move(candidate, target)
+                                break
+                    if (
+                        created_new_dir
+                        and os.path.normpath(abs_new_dir) != os.path.normpath(abs_old_dir)
+                        and os.path.isdir(abs_new_dir)
+                    ):
+                        try:
+                            os.rmdir(abs_new_dir)
+                        except OSError:
+                            pass
+            except Exception:
+                logger.exception(f"Could not roll back failed rename for video {video_id}")
+
         try:
-            if move_folder:
-                if os.path.exists(abs_new_dir):
-                    raise HTTPException(status_code=409, detail=f"A folder named '{new_video_folder}' already exists")
-                _move(abs_old_dir, abs_new_dir)
-                files_dir = abs_new_dir
+            if per_video_folder_rename:
+                job_abs_dir = os.path.dirname(abs_old_dir)
+                prefix = f"{video_id}_"
+                candidates = []
+                try:
+                    for entry in os.listdir(job_abs_dir):
+                        path = os.path.join(job_abs_dir, entry)
+                        if entry.startswith(prefix) and os.path.isdir(path):
+                            candidates.append(path)
+                except OSError:
+                    candidates = []
+
+                def _contains_video(folder: str) -> bool:
+                    try:
+                        for entry in os.listdir(folder):
+                            low = entry.lower()
+                            if low.endswith(old_ext.lower()) and not low.endswith("_thumb.jpg"):
+                                return True
+                    except OSError:
+                        pass
+                    return False
+
+                if not candidates:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Video folder for '{video['name']}' was not found on disk",
+                    )
+
+                norm_old = os.path.normpath(abs_old_dir)
+                norm_new = os.path.normpath(abs_new_dir)
+                # Recover from a prior partial rename: if the folder was already
+                # moved to the requested name (or to another name), adopt it
+                # instead of failing with "folder already exists".
+                if not any(os.path.normpath(c) == norm_new for c in candidates):
+                    source = next((c for c in candidates if os.path.normpath(c) == norm_old), None)
+                    if source is None:
+                        source = next((c for c in candidates if _contains_video(c)), None)
+                    if source is None:
+                        source = sorted(candidates)[0]
+                    os.makedirs(os.path.dirname(abs_new_dir), exist_ok=True)
+                    _move(source, abs_new_dir)
+                    candidates = [
+                        c for c in candidates
+                        if os.path.normpath(c) != os.path.normpath(source)
+                    ]
+
+                def _candidate_priority(path: str):
+                    norm = os.path.normpath(path)
+                    if norm == norm_old:
+                        return (0, norm)
+                    if _contains_video(path):
+                        return (1, norm)
+                    return (2, norm)
+
+                for candidate in sorted(candidates, key=_candidate_priority):
+                    if os.path.normpath(candidate) == norm_new:
+                        continue
+                    # Prefer the DB-referenced old folder's contents on collision.
+                    _merge_into(
+                        candidate,
+                        abs_new_dir,
+                        overwrite=os.path.normpath(candidate) == norm_old,
+                    )
             else:
                 # Fresh folder (or a legacy flat layout): create it and move the
                 # files out of wherever they currently live.
-                os.makedirs(abs_new_dir, exist_ok=True)
-                files_dir = abs_old_dir
-            
+                if not os.path.isdir(abs_new_dir):
+                    created_new_dir = True
+                    os.makedirs(abs_new_dir, exist_ok=True)
+
+            def _place_file(old_name: str, new_name_file: str, target: str, is_video: bool) -> bool:
+                candidates = []
+                if old_name:
+                    for source_dir in (abs_old_dir, abs_new_dir):
+                        candidate = os.path.join(source_dir, old_name)
+                        if (
+                            os.path.isfile(candidate)
+                            and os.path.normpath(candidate) != os.path.normpath(target)
+                        ):
+                            candidates.append(candidate)
+                if os.path.isfile(target):
+                    # Prefer an intact source copy over a smaller/partial copy
+                    # left behind by an interrupted cross-device move.
+                    for candidate in candidates:
+                        try:
+                            if os.path.getsize(candidate) != os.path.getsize(target):
+                                os.remove(target)
+                                _move(candidate, target)
+                        except OSError:
+                            pass
+                        if os.path.isfile(target):
+                            break
+                    return True
+                for candidate in candidates:
+                    _move(candidate, target)
+                    if os.path.isfile(target):
+                        return True
+                # A prior partial rename may have left the file under another
+                # name inside this video's own folder; adopt a sole match.
+                if os.path.isdir(abs_new_dir):
+                    matches = []
+                    for entry in os.listdir(abs_new_dir):
+                        path = os.path.join(abs_new_dir, entry)
+                        if not os.path.isfile(path) or os.path.normpath(path) == os.path.normpath(target):
+                            continue
+                        low = entry.lower()
+                        if is_video:
+                            if low.endswith(old_ext.lower()) and not low.endswith("_thumb.jpg"):
+                                matches.append(path)
+                        elif low.endswith("_thumb.jpg"):
+                            matches.append(path)
+                    if len(matches) == 1:
+                        _move(matches[0], target)
+                        if os.path.isfile(target):
+                            return True
+                return False
+
             # Move the video and its thumbnail to match the new display name.
-            old_filename = os.path.basename(old_file_path)
-            new_filename = f"{sanitized}{old_ext}"
-            if old_filename and old_filename != new_filename:
-                _move(os.path.join(files_dir, old_filename),
-                      os.path.join(abs_new_dir, new_filename))
-            
+            if not _place_file(old_filename, new_filename, abs_new_video_file, is_video=True):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Video file for '{video['name']}' was not found on disk",
+                )
             if old_thumb_path:
-                old_thumb_filename = os.path.basename(old_thumb_path)
-                new_thumb_filename = f"{sanitized}_thumb.jpg"
-                if old_thumb_filename != new_thumb_filename:
-                    _move(os.path.join(files_dir, old_thumb_filename),
-                          os.path.join(abs_new_dir, new_thumb_filename))
+                _place_file(old_thumb_filename, new_thumb_filename, abs_new_thumb_file, is_video=False)
+
+            # Update database and commit inside the guarded block so a DB
+            # failure rolls the files back instead of leaving the row pointing
+            # at a folder that was already renamed.
+            cursor.execute("""
+                UPDATE processed_videos
+                SET name = ?, file_path = ?, thumbnail_path = ?
+                WHERE id = ?
+            """, (new_name, new_file_path, new_thumb_path, video_id))
+            conn.commit()
         except HTTPException:
+            _rollback_disk()
             raise
-        except OSError as e:
-            # Best effort: put the folder back so the tree keeps matching the DB.
-            if move_folder and os.path.isdir(abs_new_dir) and not os.path.isdir(abs_old_dir):
-                try:
-                    _move(abs_new_dir, abs_old_dir)
-                except OSError:
-                    logger.exception(f"Could not roll back folder rename for video {video_id}")
-            logger.error(f"Failed to rename video {video_id} on disk: {e}")
+        except Exception as e:
+            _rollback_disk()
+            logger.error(f"Failed to rename video {video_id}: {e}")
+            if isinstance(e, sqlite3.Error):
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Could not update the video in the database: {e}",
+                )
             raise HTTPException(
                 status_code=500,
-                detail=f"Could not rename the files on disk: {e.strerror or e}",
+                detail=f"Could not rename the files on disk: {getattr(e, 'strerror', None) or e}",
             )
-        
-        # Update database
-        cursor.execute("""
-            UPDATE processed_videos
-            SET name = ?, file_path = ?, thumbnail_path = ?
-            WHERE id = ?
-        """, (new_name, new_file_path, new_thumb_path, video_id))
+
+        # The rename is committed: clean up old-named leftovers/duplicates from
+        # recovered partial states on a best-effort basis.
+        stale_paths = []
+        if abs_old_video_file:
+            stale_paths.append(abs_old_video_file)
+        if abs_old_thumb_file:
+            stale_paths.append(abs_old_thumb_file)
+        if old_filename and old_filename != new_filename:
+            stale_paths.append(os.path.join(abs_new_dir, old_filename))
+        if old_thumb_path and old_thumb_filename and old_thumb_filename != new_thumb_filename:
+            stale_paths.append(os.path.join(abs_new_dir, old_thumb_filename))
+        protected_paths = {
+            os.path.normpath(abs_new_video_file),
+            os.path.normpath(abs_new_thumb_file),
+        }
+        seen_stale = set()
+        for stale in stale_paths:
+            norm_stale = os.path.normpath(stale)
+            if norm_stale in protected_paths or norm_stale in seen_stale:
+                continue
+            seen_stale.add(norm_stale)
+            if os.path.isfile(stale):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    logger.warning(f"Could not remove stale file after rename: {stale}")
         
         logger.info(f"Renamed video {video_id}: '{video['name']}' -> '{new_name}'")
         
