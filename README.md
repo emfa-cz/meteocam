@@ -30,40 +30,25 @@ Typical uses:
 
 ## Screenshots
 
-> Captured from a demo instance with a few sample cameras.
+<sub>A quick look at the interface (demo instance).</sub>
 
-**Dashboard** — pinned live cameras, storage and job counts, recent timelapses
-and captures, and the activity log at a glance.
-
-![Dashboard](docs/screenshots/dashboard.jpg)
-
-**Camera Wall** — every camera's newest snapshot on one screen, sized to fill
-the display without cropping or stretching (built for a TV or kiosk).
-
-![Camera Wall](docs/screenshots/wall.jpg)
-
-**Jobs** — every capture job with its schedule, source, tags and status.
-
-![Jobs](docs/screenshots/jobs.jpg)
-
-**Job detail** — the live preview, source, schedule, overlay and upload
-settings for a single job.
-
-![Job detail](docs/screenshots/job-detail.jpg)
-
-**Captures** — the gallery of snapshots with a calendar view, filtering, tags
-and bulk actions.
-
-![Captures](docs/screenshots/captures.jpg)
-
-**Timelapses** — built videos with their duration, source job and tags.
-
-![Timelapses](docs/screenshots/timelapses.jpg)
-
-**Settings** — themes, units, tags, notifications, YouTube, storage guard,
-backups and security.
-
-![Settings](docs/screenshots/settings.jpg)
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/dashboard.jpg" alt="Dashboard"><br><sub><b>Dashboard</b> — live cameras, storage and recent activity</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/wall.jpg" alt="Camera Wall"><br><sub><b>Camera Wall</b> — every camera on one screen</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/jobs.jpg" alt="Jobs"><br><sub><b>Jobs</b> — schedules, sources and tags</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/job-detail.jpg" alt="Job detail"><br><sub><b>Job detail</b> — source, schedule, overlay and upload</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/captures.jpg" alt="Captures"><br><sub><b>Captures</b> — gallery, calendar and filtering</sub></td>
+<td width="33%" valign="top"><img src="docs/screenshots/timelapses.jpg" alt="Timelapses"><br><sub><b>Timelapses</b> — built videos</sub></td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/screenshots/settings.jpg" alt="Settings"><br><sub><b>Settings</b> — themes, units, notifications and security</sub></td>
+<td width="33%"></td>
+<td width="33%"></td>
+</tr>
+</table>
 
 ---
 
