@@ -28,8 +28,48 @@ Typical uses:
 
 ---
 
+## Screenshots
+
+> Captured from a demo instance with a few sample cameras.
+
+**Dashboard** — pinned live cameras, storage and job counts, recent timelapses
+and captures, and the activity log at a glance.
+
+![Dashboard](docs/screenshots/dashboard.jpg)
+
+**Camera Wall** — every camera's newest snapshot on one screen, sized to fill
+the display without cropping or stretching (built for a TV or kiosk).
+
+![Camera Wall](docs/screenshots/wall.jpg)
+
+**Jobs** — every capture job with its schedule, source, tags and status.
+
+![Jobs](docs/screenshots/jobs.jpg)
+
+**Job detail** — the live preview, source, schedule, overlay and upload
+settings for a single job.
+
+![Job detail](docs/screenshots/job-detail.jpg)
+
+**Captures** — the gallery of snapshots with a calendar view, filtering, tags
+and bulk actions.
+
+![Captures](docs/screenshots/captures.jpg)
+
+**Timelapses** — built videos with their duration, source job and tags.
+
+![Timelapses](docs/screenshots/timelapses.jpg)
+
+**Settings** — themes, units, tags, notifications, YouTube, storage guard,
+backups and security.
+
+![Settings](docs/screenshots/settings.jpg)
+
+---
+
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Requirements](#requirements)
 - [Installation](#installation)
