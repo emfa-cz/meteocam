@@ -235,7 +235,9 @@ def _exchange_refresh_token(credentials: Dict[str, str]) -> Tuple[str, int]:
             raise YouTubeUploadError(
                 f"OAuth token refresh failed (HTTP {status}): {detail}. The refresh "
                 "token is expired, revoked or was issued for a different OAuth "
-                "client; generate a new refresh token."
+                "client. Google expires refresh tokens after 7 days while the OAuth "
+                "app is in 'Testing' mode, so publish the app (OAuth consent screen "
+                "-> Publish app / In production) before generating a new refresh token."
             )
         if status == 401:
             raise YouTubeUploadError(

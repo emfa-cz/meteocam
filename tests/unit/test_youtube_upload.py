@@ -311,6 +311,7 @@ def test_exchange_refresh_token_explains_invalid_grant(monkeypatch):
     message = str(exc.value)
     assert "invalid_grant" in message
     assert "expired, revoked" in message
+    assert "7 days" in message and "Testing" in message
 
 
 def test_exchange_refresh_token_returns_access_token(monkeypatch):

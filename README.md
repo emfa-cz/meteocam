@@ -879,8 +879,16 @@ takes a few minutes:
 2. **APIs & Services → Library**, search for **YouTube Data API v3**, and click
    **Enable**.
 3. **APIs & Services → OAuth consent screen**: choose **External**, give the app
-   a name, add your own Google account under **Test users**, and save. (You can
-   stay in *Testing* mode — you don't need to publish the app.)
+   a name, add your own Google account under **Test users**, and save.
+   **Then publish the app**: back on the OAuth consent screen click
+   **Publish app** so the *Publishing status* becomes **In production**.
+   This is required for unattended uploads: while the app stays in *Testing*
+   mode, Google expires every refresh token after **7 days**, so auto-uploads
+   stop working after a week with `invalid_grant: Token has been expired or
+   revoked`. You do not need to submit the app for verification — for personal
+   use, just click through the "Google hasn't verified this app" warning
+   (Advanced → Go to …) during step 5. (Apps with an *Internal* user type for a
+   Google Workspace account never expire their tokens either.)
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
    - Application type: **Web application**.
    - Under **Authorized redirect URIs**, add
@@ -905,9 +913,11 @@ takes a few minutes:
    **Client secret** and **Refresh token**, and click **Test Connection**. A
    successful test reports the connected channel's name. Then **Save**.
 
-The refresh token is long-lived but Google invalidates it if you revoke access,
-change the account password (for apps in testing), or leave the app unused for
-long periods. If uploads start failing with an authentication error, repeat step
+The refresh token is long-lived once the OAuth app is **In production**, but
+Google invalidates it if you revoke access, leave the app in *Testing* mode
+(tokens then expire after 7 days), or leave the app unused for long periods
+(roughly 6 months). If uploads start failing with `invalid_grant: Token has been
+expired or revoked`, make sure the app is published (step 3), then repeat step
 5 and paste the new refresh token. An HTTP 401
 `invalid_client` ("The provided client secret is invalid") means the client
 secret was rotated or copied incorrectly: reset the secret in Google Cloud
