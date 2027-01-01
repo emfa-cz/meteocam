@@ -152,6 +152,12 @@ Typical uses:
   own channel (see [Uploading to YouTube](#uploading-to-youtube))
 - Automatic snapshot retention — delete captures older than a set number of
   days to bound disk usage, with favourites and pending build frames protected
+- **WebP thumbnails** for both captures and timelapses — every finished,
+  edited, merged or imported timelapse gets a thumbnail automatically chosen
+  from its most interesting moment (scored by colourfulness, contrast,
+  brightness and visual change across the timeline, with a middle-frame
+  fallback when analysis is unavailable); legacy JPEG thumbnails are upgraded
+  to WebP on startup
 - GIF export with loop/single-play options
 - Background processing with real-time progress tracking and stall detection;
   missing snapshot files are skipped (and reported), and an output that comes
