@@ -552,6 +552,30 @@ class VideoCreate(BaseModel):
     tag_ids: Optional[List[int]] = None
 
 
+class VideoEditRequest(BaseModel):
+    """Trim and/or retime one completed timelapse into a new video."""
+    name: str = Field(..., min_length=1, max_length=200)
+    start_seconds: float = Field(default=0.0, ge=0, description="Range start in seconds")
+    end_seconds: Optional[float] = Field(default=None, gt=0, description="Range end in seconds (default: end of video)")
+    speed: float = Field(default=1.0, ge=0.25, le=8.0, description="Playback speed multiplier")
+    quality: str = Field(default="high", pattern=r"^(low|medium|high|maximum)$")
+    encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$")
+    delete_source: bool = Field(default=False, description="Delete the source timelapse after a successful edit")
+    tag_ids: Optional[List[int]] = None
+
+
+class VideoMergeRequest(BaseModel):
+    """Join several completed timelapses into one, in the given order."""
+    video_ids: List[int] = Field(..., min_length=2, description="Source video IDs in playback order")
+    name: str = Field(..., min_length=1, max_length=200)
+    resolution: Optional[str] = Field(default=None, pattern=r"^\d+x\d+$", description="Output WxH (default: first video's size)")
+    framerate: Optional[int] = Field(default=None, gt=0, le=240, description="Output FPS (default: first video's FPS)")
+    quality: str = Field(default="high", pattern=r"^(low|medium|high|maximum)$")
+    encoder: str = Field(default="auto", pattern=r"^(auto|libx264|h264_nvenc|h264_qsv|h264_vaapi|h264_v4l2m2m)$")
+    delete_sources: bool = Field(default=False, description="Delete the source timelapses after a successful merge")
+    tag_ids: Optional[List[int]] = None
+
+
 class BuildEstimateRequest(BaseModel):
     """Inputs for estimating how long a manual video build will take."""
     job_id: int

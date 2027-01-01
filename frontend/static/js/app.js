@@ -674,6 +674,8 @@ class SelectionManager {
         if (this.name === 'videos') {
             const compareBtn = document.getElementById('video-compare-btn');
             if (compareBtn) compareBtn.disabled = !(count >= 2 && count <= 4);
+            const mergeBtn = document.getElementById('video-merge-btn');
+            if (mergeBtn) mergeBtn.disabled = count < 2;
         } else if (this.name === 'captures') {
             const compareBtn = document.getElementById('capture-compare-btn');
             if (compareBtn) compareBtn.disabled = !(count >= 1 && count <= 2);
@@ -3246,6 +3248,16 @@ function renderVideos(videos, isEmpty) {
         const isProcessing = video.status === 'processing';
         const thumbSrc = video.thumbnail_path ? `${API_BASE}/videos/${video.id}/thumbnail` : '';
         const isSelected = videoSelection.has(video.id);
+        const jobText = video.job_name
+            ? escapeHtml(video.job_name)
+            : (video.build_source === 'imported' ? '' : 'No job');
+        const sourceBadges = [
+            video.build_source === 'imported' ? '<span class="auto-build-badge imported">Imported</span>' : '',
+            video.build_source === 'edited' ? '<span class="auto-build-badge edited">Edited</span>' : '',
+            video.build_source === 'merged' ? '<span class="auto-build-badge merged">Merged</span>' : '',
+            video.build_source === 'auto' ? '<span class="auto-build-badge">Auto</span>' : ''
+        ].filter(Boolean).join(' ');
+        const jobLine = [jobText, sourceBadges].filter(Boolean).join(' ');
         
         return `
         <div class="video-gallery-card ${isSelected ? 'selected' : ''}" style="--i:${globalIdx}" 
@@ -3279,7 +3291,7 @@ function renderVideos(videos, isEmpty) {
             ` : ''}
             <div class="video-gallery-info">
                 <div class="video-gallery-name">${escapeHtml(video.name)}</div>
-                <div class="video-gallery-job">${video.build_source === 'imported' && !video.job_name ? '<span class="auto-build-badge imported">Imported</span>' : (video.job_name ? escapeHtml(video.job_name) : 'No job')}${video.build_source === 'imported' && video.job_name ? ' <span class="auto-build-badge imported">Imported</span>' : ''}${video.build_source === 'auto' ? ' <span class="auto-build-badge">Auto</span>' : ''}</div>
+                <div class="video-gallery-job">${jobLine}</div>
                 ${video.tags && video.tags.length ? `<div class="card-tags">${video.tags.map(t => tagChipHTML(t, true)).join('')}</div>` : ''}
             </div>
         </div>`;
@@ -3333,10 +3345,15 @@ async function loadVideoDetail(videoId) {
         const youtubeActive = video.youtube_upload_status === 'pending'
             || video.youtube_upload_status === 'uploading';
         if (video.status === 'processing') {
+            const processingLabel = video.build_source === 'merged'
+                ? 'Merging timelapses...'
+                : video.build_source === 'edited'
+                    ? 'Editing timelapse...'
+                    : 'Building timelapse...';
             progressContainer.innerHTML = `
                 <div style="margin-bottom: 1rem;">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
-                        <span style="font-size:0.85rem;color:var(--text-secondary);">Building timelapse...</span>
+                        <span style="font-size:0.85rem;color:var(--text-secondary);">${processingLabel}</span>
                         <span style="font-size:0.85rem;font-weight:600;color:var(--primary-color);">${Math.round(video.progress)}%</span>
                     </div>
                     <div class="progress-bar" style="height:6px;">
@@ -3374,11 +3391,22 @@ async function loadVideoDetail(videoId) {
             ? (video.job_id
                 ? `<a href="/jobs/${video.job_id}" class="job-link" onclick="event.preventDefault(); navigateToJob(${video.job_id})">${escapeHtml(video.job_name)}</a>`
                 : escapeHtml(video.job_name))
-            : '<span class="auto-build-badge imported">Imported</span>';
+            : video.build_source === 'imported'
+                ? '<span class="auto-build-badge imported">Imported</span>'
+                : video.build_source === 'merged'
+                    ? '<span class="auto-build-badge merged">Merged</span>'
+                    : video.build_source === 'edited'
+                        ? '<span class="auto-build-badge edited">Edited</span>'
+                        : 'No job';
+        const sourceBadge = video.build_source === 'edited' && video.job_name
+            ? ' <span class="auto-build-badge edited">Edited</span>'
+            : video.build_source === 'merged' && video.job_name
+                ? ' <span class="auto-build-badge merged">Merged</span>'
+                : '';
         const jobEditBtn = `<button class="btn-icon" onclick="showVideoJobPicker(${video.id}, ${video.job_id || 'null'})" title="Change job" style="padding:0 0.25rem;margin-left:0.25rem;vertical-align:middle;">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
         </button>`;
-        const jobVal = `${jobDisplay}${jobEditBtn}`;
+        const jobVal = `${jobDisplay}${sourceBadge}${jobEditBtn}`;
         const sizeVal = (video.status === 'completed' && video.file_size) ? formatBytes(video.file_size) : 'N/A';
         metaHtml += `<dt>Job</dt><dd>${jobVal}</dd><dt>Duration</dt><dd>${formatDuration(video.duration_seconds)}</dd>`;
         metaHtml += `<dt>Size</dt><dd>${sizeVal}</dd><dt>Status</dt><dd><span class="job-status ${video.status}">${video.status}</span></dd>`;
@@ -3431,6 +3459,9 @@ async function loadVideoDetail(videoId) {
             if (video.status === 'completed') {
                 actionsHtml += `<button class="btn-icon video-detail-fav-btn ${video.is_favorite ? 'favorited' : ''}" title="${video.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" onclick="toggleVideoFavorite(${video.id}, ${video.is_favorite ? 'true' : 'false'})">
                     <svg class="fav-heart-icon" width="18" height="18" viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                </button>`;
+                actionsHtml += `<button class="btn-icon" title="Trim / change speed" onclick="openEditVideoModal(${video.id})">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
                 </button>`;
                 actionsHtml += `<a href="${API_BASE}/videos/${video.id}/download" class="btn-icon" title="Download">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -5575,6 +5606,267 @@ async function processVideo(event) {
     } catch (error) {
         console.error('Failed to process video:', error);
         showNotification(`Failed to start processing: ${error.message || 'Unknown error'}`, 'error');
+    }
+}
+
+// =============================================================================
+// Timelapse editing: trim / retime and merge
+// =============================================================================
+
+function _dismissModalForNavigation(modalId) {
+    const modal = document.getElementById(modalId);
+    if (modal) modal.classList.remove('active');
+    if (_modalHistoryDepth > 0) _modalHistoryDepth--;
+}
+
+function formatEditableDuration(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value <= 0) return '0s';
+    if (value < 60) {
+        return `${Math.round(value * 100) / 100}s`;
+    }
+    return formatDuration(value);
+}
+
+async function openEditVideoModal(videoId) {
+    try {
+        const [video] = await Promise.all([
+            apiRequest(`/videos/${videoId}`),
+            loadEncoderOptions()
+        ]);
+        if (video.status !== 'completed') {
+            showNotification('Only completed timelapses can be edited', 'warning');
+            return;
+        }
+        const duration = Number(video.duration_seconds) || 0;
+        if (duration <= 0) {
+            showNotification('Could not determine the video duration', 'error');
+            return;
+        }
+
+        document.getElementById('edit_video_id').value = video.id;
+        document.getElementById('edit_video_duration').value = duration;
+        document.getElementById('edit-video-source-info').innerHTML =
+            `<strong>${escapeHtml(video.name)}</strong> &middot; ${formatEditableDuration(duration)} &middot; ${escapeHtml(video.resolution || '')} &middot; ${video.framerate || 30} fps`;
+
+        const baseName = `${video.name} (edited)`;
+        document.getElementById('edit_video_name').value = baseName.slice(0, 200);
+        document.getElementById('edit_video_speed').value = 1;
+        document.getElementById('edit_video_start').value = 0;
+        const endInput = document.getElementById('edit_video_end');
+        endInput.value = Math.round(duration * 100) / 100;
+        endInput.max = Math.round((duration + 0.5) * 100) / 100;
+        document.getElementById('edit_video_quality').value =
+            ['low', 'medium', 'high', 'maximum'].includes(video.quality) ? video.quality : 'high';
+
+        const encSel = document.getElementById('edit_video_encoder');
+        if (encSel) {
+            const preferred = video.encoder || 'auto';
+            encSel.value = [...encSel.options].some(o => o.value === preferred) ? preferred : 'auto';
+        }
+
+        document.getElementById('edit_video_delete_source').checked = false;
+        renderTagPicker('edit-video-tags', (video.tags || []).map(t => t.id));
+        updateEditOutputDuration();
+        showModal('edit-video-modal');
+    } catch (error) {
+        console.error('Failed to open edit modal:', error);
+        showNotification(error.message || 'Failed to load video', 'error');
+    }
+}
+
+function updateEditOutputDuration() {
+    const el = document.getElementById('edit-video-output-duration');
+    if (!el) return;
+    const start = parseFloat(document.getElementById('edit_video_start')?.value) || 0;
+    const end = parseFloat(document.getElementById('edit_video_end')?.value) || 0;
+    const speed = parseFloat(document.getElementById('edit_video_speed')?.value) || 1;
+    const sourceDuration = parseFloat(document.getElementById('edit_video_duration')?.value) || 0;
+    if (end <= start || speed <= 0) {
+        el.textContent = '—';
+        return;
+    }
+    const outputDuration = (end - start) / speed;
+    let text = outputDuration < 60
+        ? `${Math.round(outputDuration * 100) / 100}s`
+        : formatDuration(outputDuration);
+    text += ` (${speed}x)`;
+    if (sourceDuration > 0 && end > sourceDuration + 0.5) {
+        text += ' — exceeds source duration';
+    }
+    el.textContent = text;
+}
+
+async function submitVideoEdit(event) {
+    event.preventDefault();
+    const videoId = parseInt(document.getElementById('edit_video_id').value);
+    const name = document.getElementById('edit_video_name').value.trim();
+    const start = parseFloat(document.getElementById('edit_video_start').value);
+    const end = parseFloat(document.getElementById('edit_video_end').value);
+    const speed = parseFloat(document.getElementById('edit_video_speed').value);
+    const duration = parseFloat(document.getElementById('edit_video_duration').value) || 0;
+
+    if (!name) {
+        showNotification('Please enter a name', 'error');
+        return;
+    }
+    if (!Number.isFinite(start) || start < 0) {
+        showNotification('Start time must be 0 or greater', 'error');
+        return;
+    }
+    if (!Number.isFinite(end) || end <= start) {
+        showNotification('End time must be after the start time', 'error');
+        return;
+    }
+    if (duration > 0 && end > duration + 0.5) {
+        showNotification(`End time exceeds the video duration (${formatEditableDuration(duration)})`, 'error');
+        return;
+    }
+    if (!Number.isFinite(speed) || speed < 0.25 || speed > 8) {
+        showNotification('Speed must be between 0.25x and 8x', 'error');
+        return;
+    }
+
+    const btn = document.getElementById('edit-video-submit');
+    if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
+    try {
+        const result = await apiRequest(`/videos/${videoId}/edit`, {
+            method: 'POST',
+            body: {
+                name,
+                start_seconds: start,
+                end_seconds: duration > 0 ? Math.min(end, duration) : end,
+                speed,
+                quality: document.getElementById('edit_video_quality').value,
+                encoder: document.getElementById('edit_video_encoder')?.value || 'auto',
+                delete_source: document.getElementById('edit_video_delete_source').checked,
+                tag_ids: getSelectedTagIds('edit-video-tags')
+            }
+        });
+        _dismissModalForNavigation('edit-video-modal');
+        showNotification('Edit started');
+        navigateTo(`/timelapses/${result.id}`);
+    } catch (error) {
+        console.error('Failed to edit video:', error);
+        showNotification(error.message || 'Failed to start edit', 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Create Edited Timelapse'; }
+    }
+}
+
+let _mergeVideoIds = [];
+
+async function openMergeModal() {
+    const selectedIds = [...videoSelection.selected];
+    const completed = selectedIds
+        .map(id => allVideos.find(v => v.id === id))
+        .filter(v => v && v.status === 'completed');
+    if (completed.length < 2) {
+        showNotification('Select at least two completed timelapses to merge', 'warning');
+        return;
+    }
+    if (completed.length < selectedIds.length) {
+        showNotification('Skipping unfinished timelapses', 'warning');
+    }
+    _mergeVideoIds = completed.map(v => v.id);
+
+    const first = completed[0];
+    const defaultName = `${first.name} (merged)`;
+    document.getElementById('merge_video_name').value = defaultName.slice(0, 200);
+    document.getElementById('merge_video_quality').value = 'high';
+    document.getElementById('merge_video_delete_sources').checked = false;
+    const encSel = document.getElementById('merge_video_encoder');
+    if (encSel) encSel.value = 'auto';
+
+    renderMergeSourceList();
+    renderTagPicker('merge-video-tags', []);
+    loadEncoderOptions();
+    showModal('merge-video-modal');
+}
+
+function renderMergeSourceList() {
+    const list = document.getElementById('merge-video-list');
+    if (!list) return;
+    if (_mergeVideoIds.length === 0) {
+        list.innerHTML = '<div style="color:var(--text-secondary);font-size:0.85rem;padding:0.5rem;">No timelapses selected</div>';
+    } else {
+        list.innerHTML = _mergeVideoIds.map((id, index) => {
+            const v = allVideos.find(video => video.id === id);
+            if (!v) return '';
+            return `<div class="merge-source-row">
+                <span class="merge-source-order">${index + 1}</span>
+                <div class="merge-source-info">
+                    <div class="merge-source-name">${escapeHtml(v.name)}</div>
+                    <div class="merge-source-meta">${formatDuration(v.duration_seconds)} &middot; ${escapeHtml(v.resolution || '')} &middot; ${v.framerate || 30} fps</div>
+                </div>
+                <div class="merge-source-actions">
+                    <button type="button" class="btn-icon" title="Move up" onclick="moveMergeSource(${index}, -1)" ${index === 0 ? 'disabled' : ''}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+                    </button>
+                    <button type="button" class="btn-icon" title="Move down" onclick="moveMergeSource(${index}, 1)" ${index === _mergeVideoIds.length - 1 ? 'disabled' : ''}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    <button type="button" class="btn-icon" title="Remove" onclick="removeMergeSource(${index})" style="color:var(--danger-color);">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+            </div>`;
+        }).join('');
+    }
+    const submit = document.getElementById('merge-video-submit');
+    if (submit) submit.disabled = _mergeVideoIds.length < 2;
+}
+
+function moveMergeSource(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= _mergeVideoIds.length) return;
+    const ids = [..._mergeVideoIds];
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    _mergeVideoIds = ids;
+    renderMergeSourceList();
+}
+
+function removeMergeSource(index) {
+    if (index < 0 || index >= _mergeVideoIds.length) return;
+    _mergeVideoIds.splice(index, 1);
+    renderMergeSourceList();
+}
+
+async function submitVideoMerge(event) {
+    event.preventDefault();
+    const ids = [..._mergeVideoIds];
+    if (ids.length < 2) {
+        showNotification('Select at least two timelapses to merge', 'warning');
+        return;
+    }
+    const name = document.getElementById('merge_video_name').value.trim();
+    if (!name) {
+        showNotification('Please enter a name', 'error');
+        return;
+    }
+    const btn = document.getElementById('merge-video-submit');
+    if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
+    try {
+        const result = await apiRequest('/videos/merge', {
+            method: 'POST',
+            body: {
+                video_ids: ids,
+                name,
+                quality: document.getElementById('merge_video_quality').value,
+                encoder: document.getElementById('merge_video_encoder')?.value || 'auto',
+                delete_sources: document.getElementById('merge_video_delete_sources').checked,
+                tag_ids: getSelectedTagIds('merge-video-tags')
+            }
+        });
+        _dismissModalForNavigation('merge-video-modal');
+        videoSelection.clear();
+        showNotification('Merge started');
+        navigateTo(`/timelapses/${result.id}`);
+    } catch (error) {
+        console.error('Failed to merge videos:', error);
+        showNotification(error.message || 'Failed to start merge', 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Merge Timelapses'; }
     }
 }
 
@@ -8538,14 +8830,14 @@ function applyEncoderOptions() {
     ).join('');
     const autoLabel = (_encoderInfo.encoders.find(e => e.id === _encoderInfo.auto) || {}).label || _encoderInfo.auto;
 
-    for (const id of ['auto_build_encoder', 'edit_auto_build_encoder', 'video_encoder']) {
+    for (const id of ['auto_build_encoder', 'edit_auto_build_encoder', 'video_encoder', 'edit_video_encoder', 'merge_video_encoder']) {
         const sel = document.getElementById(id);
         if (!sel) continue;
         const current = sel.value || 'auto';
         sel.innerHTML = optionsHtml;
-        sel.value = current;
+        sel.value = [...sel.options].some(o => o.value === current) ? current : 'auto';
     }
-    for (const hintId of ['encoder-hint', 'edit-encoder-hint']) {
+    for (const hintId of ['encoder-hint', 'edit-encoder-hint', 'edit-video-encoder-hint', 'merge-video-encoder-hint']) {
         const hint = document.getElementById(hintId);
         if (hint) hint.textContent = `Auto currently uses: ${autoLabel}`;
     }

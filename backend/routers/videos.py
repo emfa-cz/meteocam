@@ -8,10 +8,13 @@ from typing import List, Optional
 import asyncio
 import json
 import os
+import re
 import logging
 
 from ..models import (
     VideoCreate,
+    VideoEditRequest,
+    VideoMergeRequest,
     VideoResponse,
     BuildEstimateRequest,
     BuildEstimateResponse,
@@ -20,6 +23,7 @@ from ..models import (
 )
 from ..database import get_db, dict_from_row
 from ..services.video_processor import process_video, cancel_video, generate_gif
+from ..services.video_editor import probe_video, process_video_edit, process_video_merge
 from ..services.build_estimator import estimate_build_time
 from ..utils import get_now, to_iso
 from ..helpers.db_helpers import get_or_404, normalize_favorite, fetch_tags_for_videos, fetch_tags_for_jobs, set_video_tags
@@ -551,6 +555,367 @@ async def download_multiple_videos(ids: str = Query(..., description="Comma-sepa
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# Timelapse editing: trim / retime one video, or merge several into one
+# ---------------------------------------------------------------------------
+
+def _validate_edited_name(raw_name: str):
+    """Return (display_name, sanitized_name) or raise 400."""
+    name = (raw_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Name must not be empty")
+    sanitized = sanitize_directory_name(name)
+    if not sanitized:
+        raise HTTPException(status_code=400, detail="Name contains only invalid characters")
+    if len(sanitized.encode("utf-8")) > 200:
+        raise HTTPException(status_code=400, detail="Name is too long (max 200 characters)")
+    return name, sanitized
+
+
+def _valid_tag_ids(cursor, tag_ids):
+    if not tag_ids:
+        return []
+    unique_ids = list(dict.fromkeys(tag_ids))
+    placeholders = ",".join("?" * len(unique_ids))
+    cursor.execute(f"SELECT id FROM tags WHERE id IN ({placeholders})", unique_ids)
+    valid = {row[0] for row in cursor.fetchall()}
+    return [tid for tid in unique_ids if tid in valid]
+
+
+def _fetch_video_response(cursor, video_id: int) -> dict:
+    video = dict_from_row(cursor.execute("""
+        SELECT v.*, COALESCE(v.job_name, j.name) AS job_name
+        FROM processed_videos v
+        LEFT JOIN jobs j ON v.job_id = j.id
+        WHERE v.id = ?
+    """, (video_id,)).fetchone())
+    normalize_favorite(video)
+    own_tags = fetch_tags_for_videos(cursor, [video_id]).get(video_id, [])
+    inherited_tags = (
+        fetch_tags_for_jobs(cursor, [video["job_id"]]).get(video["job_id"], [])
+        if video.get("job_id") else []
+    )
+    seen = set()
+    merged = []
+    for tag in own_tags + inherited_tags:
+        if tag["id"] not in seen:
+            seen.add(tag["id"])
+            merged.append(tag)
+    video["tags"] = merged
+    return video
+
+
+async def _prepare_source_video(video_id: int) -> dict:
+    """Fetch a completed source video and resolve its real file on disk."""
+    with get_db() as conn:
+        row = conn.execute("""
+            SELECT v.*, COALESCE(v.job_name, j.name) AS resolved_job_name
+            FROM processed_videos v
+            LEFT JOIN jobs j ON v.job_id = j.id
+            WHERE v.id = ?
+        """, (video_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Video {video_id} not found")
+    source = dict_from_row(row)
+    if source.get("status") != "completed":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Video '{source['name']}' must be completed before editing",
+        )
+
+    file_path = source.get("file_path") or ""
+    abs_path = resolve_video_path(file_path)
+    if not is_intact_video_file(abs_path, source.get("file_size")):
+        file_path, thumbnail_path = await asyncio.to_thread(
+            recover_and_persist_video_paths,
+            video_id,
+            file_path,
+            source.get("thumbnail_path"),
+            source.get("file_size"),
+        )
+        abs_path = resolve_video_path(file_path)
+        if thumbnail_path:
+            source["thumbnail_path"] = thumbnail_path
+    if not os.path.isfile(abs_path):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Video file not found on disk for '{source['name']}'",
+        )
+    source["abs_path"] = abs_path
+    source["resolved_job_name"] = (
+        source.get("resolved_job_name") or source.get("job_name")
+    )
+    return source
+
+
+def _create_edited_video_row(
+    cursor,
+    videos_path: str,
+    *,
+    name: str,
+    sanitized_name: str,
+    job_id,
+    job_name,
+    resolution: str,
+    framerate: int,
+    quality: str,
+    build_source: str,
+    tag_ids,
+):
+    """Insert the processing record and return (video_id, absolute output path)."""
+    if job_id and job_name:
+        job_folder = f"{job_id}_{sanitize_directory_name(job_name) or 'job'}"
+    else:
+        job_folder = "edited"
+    now = to_iso(get_now())
+    cursor.execute("""
+        INSERT INTO processed_videos (
+            job_id, job_name, name, file_path, file_size, resolution,
+            framerate, quality, total_frames, duration_seconds, status,
+            progress, build_source, created_at
+        ) VALUES (?, ?, ?, '', 0, ?, ?, ?, 0, 0, 'processing', 0, ?, ?)
+    """, (
+        job_id, job_name, name, resolution or "", framerate, quality,
+        build_source, now,
+    ))
+    video_id = cursor.lastrowid
+
+    video_dir = os.path.join(
+        videos_path, job_folder, f"{video_id}_{sanitized_name}"
+    )
+    os.makedirs(video_dir, exist_ok=True)
+    output_path = os.path.join(video_dir, f"{sanitized_name}.mp4")
+    rel_output = make_relative(output_path, videos_path)
+    cursor.execute(
+        "UPDATE processed_videos SET file_path = ? WHERE id = ?",
+        (rel_output, video_id),
+    )
+    valid_tags = _valid_tag_ids(cursor, tag_ids)
+    if valid_tags:
+        set_video_tags(cursor, video_id, valid_tags)
+    return video_id, output_path
+
+
+@router.post("/merge", response_model=VideoResponse, status_code=201)
+async def merge_videos(request: VideoMergeRequest, background_tasks: BackgroundTasks):
+    """Merge several completed timelapses into a new video, in the given order."""
+    name, sanitized_name = _validate_edited_name(request.name)
+
+    ordered_ids = list(dict.fromkeys(request.video_ids))
+    if len(ordered_ids) < 2:
+        raise HTTPException(
+            status_code=400, detail="Select at least two different videos to merge"
+        )
+
+    sources = []
+    for video_id in ordered_ids:
+        sources.append(await _prepare_source_video(video_id))
+
+    # Probe every source for its duration and frame geometry. Fall back to the
+    # stored metadata when ffprobe can't report a value.
+    infos = []
+    for source in sources:
+        info = await asyncio.to_thread(probe_video, source["abs_path"]) or {}
+        infos.append(info)
+
+    first_info = infos[0]
+    first_source = sources[0]
+
+    if request.resolution:
+        try:
+            width, height = (
+                int(part) for part in request.resolution.lower().split("x", 1)
+            )
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid resolution format")
+    else:
+        width = first_info.get("width")
+        height = first_info.get("height")
+        if not width or not height:
+            match = re.match(
+                r"^(\d+)x(\d+)$", str(first_source.get("resolution") or "")
+            )
+            if match:
+                width, height = int(match.group(1)), int(match.group(2))
+    if not width or not height:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not determine resolution of '{first_source['name']}'",
+        )
+    if width < 1 or height < 1:
+        raise HTTPException(
+            status_code=400, detail="Resolution must have positive dimensions"
+        )
+    width = max(2, int(width) - (int(width) % 2))
+    height = max(2, int(height) - (int(height) % 2))
+
+    if request.framerate:
+        framerate = float(request.framerate)
+    else:
+        framerate = (
+            first_info.get("fps")
+            or first_source.get("framerate")
+            or 30
+        )
+        framerate = round(float(framerate), 3)
+    if framerate <= 0:
+        framerate = 30.0
+
+    total_duration = 0.0
+    for source, info in zip(sources, infos):
+        duration = info.get("duration") or source.get("duration_seconds") or 0
+        try:
+            duration = float(duration)
+        except (TypeError, ValueError):
+            duration = 0.0
+        if duration <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not determine duration of '{source['name']}'",
+            )
+        total_duration += duration
+
+    # Inherit the job only when every source belongs to the same job.
+    source_job_ids = {source.get("job_id") for source in sources}
+    if len(source_job_ids) == 1 and None not in source_job_ids:
+        job_id = next(iter(source_job_ids))
+        job_name = first_source.get("resolved_job_name") or first_source.get("job_name")
+    else:
+        job_id, job_name = None, None
+
+    from ..services.import_service import get_timelapses_path
+    videos_path = get_timelapses_path()
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        video_id, output_path = _create_edited_video_row(
+            cursor,
+            videos_path,
+            name=name,
+            sanitized_name=sanitized_name,
+            job_id=job_id,
+            job_name=job_name,
+            resolution=f"{width}x{height}",
+            framerate=max(1, int(round(framerate))),
+            quality=request.quality,
+            build_source="merged",
+            tag_ids=request.tag_ids,
+        )
+        response = _fetch_video_response(cursor, video_id)
+
+    logger.info(
+        f"Started merging {len(sources)} videos into '{name}' (ID: {video_id})"
+    )
+    background_tasks.add_task(
+        process_video_merge,
+        video_id=video_id,
+        source_video_ids=ordered_ids,
+        source_paths=[source["abs_path"] for source in sources],
+        output_path=output_path,
+        width=width,
+        height=height,
+        framerate=framerate,
+        expected_duration=total_duration,
+        quality=request.quality,
+        encoder=request.encoder,
+        delete_sources=request.delete_sources,
+    )
+    return response
+
+
+@router.post("/{video_id}/edit", response_model=VideoResponse, status_code=201)
+async def edit_video(
+    video_id: int,
+    request: VideoEditRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Trim and/or change the playback speed of one completed timelapse."""
+    name, sanitized_name = _validate_edited_name(request.name)
+    source = await _prepare_source_video(video_id)
+
+    info = await asyncio.to_thread(probe_video, source["abs_path"]) or {}
+    duration = info.get("duration") or source.get("duration_seconds") or 0
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not determine duration of '{source['name']}'",
+        )
+
+    start_seconds = float(request.start_seconds or 0.0)
+    if request.end_seconds is None:
+        end_seconds = duration
+    else:
+        end_seconds = float(request.end_seconds)
+        if end_seconds > duration + 0.5:
+            raise HTTPException(
+                status_code=400,
+                detail=f"End time exceeds video duration ({duration:.2f}s)",
+            )
+        end_seconds = min(end_seconds, duration)
+    if start_seconds >= duration:
+        raise HTTPException(
+            status_code=400, detail="Start time must be before the end of the video"
+        )
+    if end_seconds <= start_seconds:
+        raise HTTPException(
+            status_code=400, detail="End time must be after start time"
+        )
+    if end_seconds - start_seconds < 0.05:
+        raise HTTPException(
+            status_code=400, detail="Selected range is too short"
+        )
+
+    source_fps = info.get("fps") or source.get("framerate") or 30
+    resolution = source.get("resolution") or ""
+    if info.get("width") and info.get("height"):
+        resolution = f"{info['width']}x{info['height']}"
+
+    from ..services.import_service import get_timelapses_path
+    videos_path = get_timelapses_path()
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        new_video_id, output_path = _create_edited_video_row(
+            cursor,
+            videos_path,
+            name=name,
+            sanitized_name=sanitized_name,
+            job_id=source.get("job_id"),
+            job_name=source.get("resolved_job_name") or source.get("job_name"),
+            resolution=resolution,
+            framerate=max(1, int(round(float(source_fps)))),
+            quality=request.quality,
+            build_source="edited",
+            tag_ids=request.tag_ids,
+        )
+        response = _fetch_video_response(cursor, new_video_id)
+
+    logger.info(
+        f"Started editing video '{source['name']}' (ID: {video_id}) into "
+        f"'{name}' (ID: {new_video_id}); range={start_seconds:.2f}-{end_seconds:.2f}s, "
+        f"speed={request.speed}x"
+    )
+    background_tasks.add_task(
+        process_video_edit,
+        video_id=new_video_id,
+        source_video_id=video_id,
+        source_path=source["abs_path"],
+        output_path=output_path,
+        start_seconds=start_seconds,
+        end_seconds=end_seconds,
+        speed=request.speed,
+        quality=request.quality,
+        encoder=request.encoder,
+        source_fps=source_fps,
+        delete_source=request.delete_source,
+    )
+    return response
 
 
 @router.get("/{video_id}", response_model=VideoResponse)

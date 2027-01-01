@@ -136,6 +136,16 @@ Typical uses:
 - **Hardware-accelerated encoding** — NVENC, Intel Quick Sync, VAAPI or V4L2,
   each probed with a real test encode at runtime, with automatic fallback to
   software x264
+- **Trim and speed up finished timelapses**: create a new clip from any
+  completed video with a chosen start/end range and playback speed
+  (0.25x-8x), quality/encoder and tags; optionally delete the original after
+  the edit succeeds
+- **Merge finished timelapses**: select two or more videos, reorder them and
+  join them into one. Clips with different resolutions or frame rates are
+  fitted (letterboxed, never stretched) to the first clip's frame and
+  normalised to its FPS; sources are kept unless you ask to delete them
+- Edited and merged videos render in the background with progress, stall
+  detection and cancel support, and carry an **Edited** or **Merged** badge
 - Automated builds on an interval or pinned to a specific time of day
   (e.g. every night at 23:15)
 - Optional **YouTube auto-upload** — publish each finished auto-build to your
@@ -1253,6 +1263,49 @@ curl -X POST http://localhost:8080/api/videos/ \
 Video builds render in the captures' native resolution by default. Passing
 `"resolution": "1280x720"` fits the video inside that box while preserving
 the aspect ratio — it never stretches.
+
+**Trim and speed up a finished video**
+
+```bash
+curl -X POST http://localhost:8080/api/videos/12/edit \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "January Timelapse (clip)",
+    "start_seconds": 2,
+    "end_seconds": 8,
+    "speed": 2,
+    "quality": "high",
+    "encoder": "auto",
+    "delete_source": false,
+    "tag_ids": []
+  }'
+```
+
+`end_seconds` defaults to the end of the video and `speed` accepts 0.25-8.
+`delete_source` removes the original timelapse only after the new clip renders
+successfully.
+
+**Merge several finished videos**
+
+```bash
+curl -X POST http://localhost:8080/api/videos/merge \
+  -H "X-API-Key: YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "video_ids": [12, 15, 18],
+    "name": "Spring 2026",
+    "quality": "high",
+    "encoder": "auto",
+    "delete_sources": false
+  }'
+```
+
+Videos are joined in the order given. Output resolution and FPS follow the
+first video unless `resolution` (`"1280x720"`) and `framerate` are provided;
+differing clips are scaled and padded to fit. Both editing endpoints return a
+new processing record immediately and render asynchronously, so poll
+`GET /api/videos/{id}` as with regular builds.
 
 **Enable a nightly auto-build and 3-day snapshot retention**
 

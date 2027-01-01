@@ -21,6 +21,18 @@ _active_processes: Dict[int, subprocess.Popen] = {}
 _process_lock = threading.Lock()
 
 
+def register_active_process(video_id: int, process: subprocess.Popen) -> None:
+    """Register a running ffmpeg process so cancel_video() can stop it."""
+    with _process_lock:
+        _active_processes[video_id] = process
+
+
+def unregister_active_process(video_id: int) -> None:
+    """Remove a finished process from the cancellation registry."""
+    with _process_lock:
+        _active_processes.pop(video_id, None)
+
+
 def _ffmpeg_concat_escape(path: str) -> str:
     """Escape a path for safe use inside an ffmpeg concat demuxer file entry
     (`file '...'`). The concat demuxer treats a single-quoted value like a
