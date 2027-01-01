@@ -860,7 +860,7 @@ def analyze_staging(session_id: str) -> Dict[str, Any]:
                     meta = probe_video(file_path)
                     if meta:
                         # Generate staging thumbnail
-                        thumb_name = os.path.splitext(filename)[0] + '_thumb.jpg'
+                        thumb_name = os.path.splitext(filename)[0] + '_thumb.webp'
                         thumb_path = os.path.join(staging_dir, thumb_name)
                         _generate_staging_thumbnail(file_path, thumb_path)
                         
@@ -1235,49 +1235,21 @@ def execute_video_import(
 
 
 def _generate_video_thumbnail(video_id: int, video_path: str):
-    """Generate thumbnail for an imported video. video_path must be absolute."""
-    thumb_path = os.path.splitext(video_path)[0] + "_thumb.jpg"
+    """Generate a WebP thumbnail for an imported video. video_path must be absolute."""
     try:
-        cmd = [
-            'ffmpeg', '-loglevel', 'error',
-            '-i', video_path,
-            '-ss', '0.5',
-            '-frames:v', '1',
-            '-q:v', '2',
-            '-y', thumb_path
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        
-        if result.returncode == 0 and os.path.exists(thumb_path):
-            os.chmod(thumb_path, 0o644)
-            rel_thumb = os.path.relpath(thumb_path, get_timelapses_path())
-            from ..database import get_db
-            with get_db() as conn:
-                conn.execute(
-                    "UPDATE processed_videos SET thumbnail_path = ? WHERE id = ?",
-                    (rel_thumb, video_id)
-                )
-            logger.info(f"Generated thumbnail for imported video {video_id}")
-        else:
-            logger.warning(f"Thumbnail generation failed for video {video_id}: {result.stderr[:200]}")
+        from .video_thumbnail import generate_video_thumbnail
+        generate_video_thumbnail(video_id, video_path, timelapses_path=get_timelapses_path())
     except Exception as e:
-        logger.warning(f"Thumbnail error for video {video_id}: {e}")
+        logger.warning(f"Thumbnail error for imported video {video_id}: {e}")
 
 
 def _generate_staging_thumbnail(video_path: str, thumb_path: str) -> bool:
-    """Generate a small thumbnail from a video for staging preview."""
+    """Generate a small WebP thumbnail from a video for staging preview."""
     try:
-        cmd = [
-            'ffmpeg', '-loglevel', 'error',
-            '-i', video_path,
-            '-ss', '0.5',
-            '-frames:v', '1',
-            '-vf', 'scale=120:-1',
-            '-q:v', '4',
-            '-y', thumb_path
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        return result.returncode == 0 and os.path.exists(thumb_path)
+        from .video_thumbnail import generate_thumbnail_file
+        return generate_thumbnail_file(
+            video_path, thumb_path, max_width=120, quality=70, sample_count=6,
+        )
     except Exception:
         return False
 

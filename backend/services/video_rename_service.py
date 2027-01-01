@@ -219,7 +219,8 @@ def _rename_on_disk(
 
     ext = os.path.splitext(video_abs)[1] or ".mp4"
     target_file_name = f"{sanitized_name}{ext}"
-    target_thumb_name = f"{sanitized_name}_thumb.jpg"
+    thumb_ext = os.path.splitext(thumb_abs)[1].lower() if thumb_abs else ".webp"
+    target_thumb_name = f"{sanitized_name}_thumb{thumb_ext or '.webp'}"
     source_dir = os.path.dirname(os.path.normpath(video_abs))
     is_dedicated = _is_dedicated_video_dir(source_dir, video_id, videos_path)
 

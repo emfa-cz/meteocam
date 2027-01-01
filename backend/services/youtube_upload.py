@@ -536,13 +536,25 @@ def _upload_thumbnail(video: Dict[str, Any], youtube_id: str, access_token: str)
     try:
         with open(absolute_path, "rb") as handle:
             image = handle.read()
+        content_type = "image/jpeg"
+        if absolute_path.lower().endswith(".webp"):
+            # The YouTube thumbnails endpoint expects JPEG/PNG, so transcode
+            # the WebP thumbnail before uploading it.
+            import io
+            from PIL import Image
+            with Image.open(io.BytesIO(image)) as thumb:
+                if thumb.mode not in ("RGB", "L"):
+                    thumb = thumb.convert("RGB")
+                buffer = io.BytesIO()
+                thumb.save(buffer, format="JPEG", quality=90)
+                image = buffer.getvalue()
         status, body, _ = _request(
             f"{UPLOAD_BASE}/thumbnails/set?videoId={urllib.parse.quote(youtube_id)}&uploadType=media",
             method="POST",
             data=image,
             headers={
                 "Authorization": f"Bearer {access_token}",
-                "Content-Type": "image/jpeg",
+                "Content-Type": content_type,
             },
         )
         if status not in (200, 201):

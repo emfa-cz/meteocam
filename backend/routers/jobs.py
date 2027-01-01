@@ -1190,7 +1190,11 @@ async def export_job(job_id: int):
         'time_window_end': job_dict.get('time_window_end'),
         'created_at': job_dict.get('created_at'),
         'capture_count': len([f for f in files if '/captures/' in f[0]]),
-        'video_count': len([f for f in files if '/videos/' in f[0] and not f[0].endswith('_thumb.jpg')]),
+        'video_count': len([
+            f for f in files
+            if '/videos/' in f[0]
+            and not f[0].lower().endswith(('_thumb.jpg', '_thumb.jpeg', '_thumb.webp'))
+        ]),
         'total_size': total_size,
         'exported_at': to_iso(get_now()),
         'tags': [{'name': t['name'], 'color': t['color']} for t in job_tags],

@@ -480,13 +480,13 @@ async def get_staging_thumbnail(session_id: str, file_name: str):
     
     # Sanitize file_name to prevent path traversal
     safe_name = sanitize_filename(file_name)
-    thumb_name = os.path.splitext(safe_name)[0] + '_thumb.jpg'
-    thumb_path = os.path.join(staging_dir, thumb_name)
-    
-    if not os.path.isfile(thumb_path):
-        raise HTTPException(status_code=404, detail="Thumbnail not found")
-    
-    return FileResponse(thumb_path, media_type='image/jpeg')
+    stem = os.path.splitext(safe_name)[0]
+    for suffix, media_type in (('_thumb.webp', 'image/webp'), ('_thumb.jpg', 'image/jpeg')):
+        thumb_path = os.path.join(staging_dir, stem + suffix)
+        if os.path.isfile(thumb_path):
+            return FileResponse(thumb_path, media_type=media_type)
+
+    raise HTTPException(status_code=404, detail="Thumbnail not found")
 
 
 # ---------------------------------------------------------------------------

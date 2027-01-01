@@ -46,7 +46,11 @@ def _to_db_path(path: Optional[str], videos_path: str) -> Optional[str]:
 
 def _is_thumb_name(name: str) -> bool:
     low = name.lower()
-    return low.endswith("_thumb.jpg") or low.endswith("_thumb.jpeg")
+    return (
+        low.endswith("_thumb.jpg")
+        or low.endswith("_thumb.jpeg")
+        or low.endswith("_thumb.webp")
+    )
 
 
 def _is_valid_file(path: Optional[str]) -> bool:
@@ -310,10 +314,12 @@ def _pick_thumbnail(
     video_dir = os.path.dirname(chosen_video_abs)
     stem = os.path.splitext(os.path.basename(chosen_video_abs))[0]
 
-    # 1. Standard thumbnail beside the chosen video: <video stem>_thumb.jpg
-    exact_same_dir = os.path.join(video_dir, f"{stem}_thumb.jpg")
-    if _is_valid_file(exact_same_dir):
-        return os.path.normpath(exact_same_dir)
+    # 1. Standard thumbnail beside the chosen video: <video stem>_thumb.webp,
+    #    falling back to legacy JPEG thumbnails.
+    for suffix in ("_thumb.webp", "_thumb.jpg", "_thumb.jpeg"):
+        exact_same_dir = os.path.join(video_dir, f"{stem}{suffix}")
+        if _is_valid_file(exact_same_dir):
+            return os.path.normpath(exact_same_dir)
 
     # 2. Existing DB thumbnail if it still points at a valid image.
     if _is_valid_file(old_thumb_abs):

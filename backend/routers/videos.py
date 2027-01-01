@@ -1088,7 +1088,8 @@ async def get_video_thumbnail(video_id: int):
     if not thumbnail_path or not _thumb_available(thumbnail_path):
         raise HTTPException(status_code=404, detail="Thumbnail not available")
 
-    return FileResponse(abs_thumb, media_type="image/jpeg")
+    from ..services.video_thumbnail import thumbnail_media_type
+    return FileResponse(abs_thumb, media_type=thumbnail_media_type(abs_thumb))
 
 
 @router.get("/{video_id}/download")

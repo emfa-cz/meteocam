@@ -631,57 +631,47 @@ def _update_video_completed(video_id: int, file_size: int, total_frames: int, du
 
 
 def generate_thumbnail(video_id: int, video_path: str):
-    """Extract a thumbnail frame from a completed video.
-    video_path must be an absolute filesystem path."""
-    if not os.path.exists(video_path):
-        logger.warning(f"Cannot generate thumbnail: video file not found at {video_path}")
-        return
-    
-    thumb_path = os.path.splitext(video_path)[0] + "_thumb.jpg"
-    
-    try:
-        cmd = [
-            'ffmpeg', '-loglevel', 'error',
-            '-i', video_path,
-            '-frames:v', '1',
-            '-q:v', '2',
-            '-y', thumb_path
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        
-        if result.returncode == 0 and os.path.exists(thumb_path):
-            from ..helpers.file_helpers import make_relative
-            from .import_service import get_timelapses_path
-            rel_thumb = make_relative(thumb_path, get_timelapses_path())
-            with get_db() as conn:
-                conn.execute(
-                    "UPDATE processed_videos SET thumbnail_path = ? WHERE id = ?",
-                    (rel_thumb, video_id)
-                )
-            logger.info(f"Generated thumbnail for video {video_id}: {thumb_path}")
-        else:
-            logger.warning(f"Thumbnail generation failed for video {video_id}: {result.stderr[:200]}")
-    except Exception as e:
-        logger.warning(f"Thumbnail generation error for video {video_id}: {e}")
+    """Generate a WebP thumbnail from the most interesting video moment.
+
+    video_path must be an absolute filesystem path.
+    """
+    from .video_thumbnail import generate_video_thumbnail
+    generate_video_thumbnail(video_id, video_path)
 
 
 def backfill_thumbnails():
-    """Generate missing thumbnails for existing completed videos"""
+    """Generate missing thumbnails and upgrade legacy JPEG thumbnails to WebP."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT id, file_path FROM processed_videos
-            WHERE status = 'completed' AND (thumbnail_path IS NULL OR thumbnail_path = '')
+            SELECT id, file_path, thumbnail_path FROM processed_videos
+            WHERE status = 'completed'
         """)
         rows = cursor.fetchall()
-    
-    if not rows:
-        return
-    
-    logger.info(f"Backfilling thumbnails for {len(rows)} videos")
+
     from ..helpers.file_helpers import resolve_video_path
+    pending = []
     for row in rows:
-        generate_thumbnail(row[0], resolve_video_path(row[1]))
+        video_id, file_path, thumbnail_path = row[0], row[1], row[2]
+        abs_video = resolve_video_path(file_path)
+        if not os.path.isfile(abs_video):
+            continue
+        thumb_ok = False
+        if thumbnail_path and thumbnail_path.lower().endswith(".webp"):
+            abs_thumb = resolve_video_path(thumbnail_path)
+            try:
+                thumb_ok = os.path.isfile(abs_thumb) and os.path.getsize(abs_thumb) > 0
+            except OSError:
+                thumb_ok = False
+        if not thumb_ok:
+            pending.append((video_id, abs_video))
+
+    if not pending:
+        return
+
+    logger.info(f"Backfilling/upgrading thumbnails for {len(pending)} videos")
+    for video_id, abs_video in pending:
+        generate_thumbnail(video_id, abs_video)
 
 
 def _probe_video_width(video_path: str) -> Optional[int]:
